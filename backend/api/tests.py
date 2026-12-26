@@ -918,3 +918,27 @@ class CaresTests(BaseCase):
         self.assertEqual(self.client.post('/api/v1/care/volunteer/', {'name': ''}, format='json').status_code, 400)
         self.as_user(self.admin)
         self.assertEqual(len(self.client.get('/api/v1/care/admin/').json()['volunteers']), 1)
+
+
+class LinkPreviewTests(BaseCase):
+    def test_pages_get_their_own_preview_tags(self):
+        import tempfile
+        from pathlib import Path
+        from django.test import override_settings
+        d = Path(tempfile.mkdtemp())
+        (d / 'index.html').write_text('<html><head><title>PrintHub - Kabale University printing</title>'
+                                      '<meta name="description" content="old" /></head><body></body></html>')
+        with override_settings(FRONTEND_DIST=d, SITE_URL='https://www.printhubug.com'):
+            r = self.client.get('/track')
+            html = r.content.decode()
+            self.assertEqual(r.status_code, 200)
+            self.assertIn('<meta property="og:title" content="Track your print order - PrintHub" />', html)
+            self.assertIn('og:image" content="https://www.printhubug.com/icon-512.png', html)
+            self.assertEqual(html.count('<title>'), 1)
+            self.assertIn('<title>Track your print order - PrintHub</title>', html)
+            c = self.client.get('/cares').content.decode()
+            self.assertIn('UGX 0 raised so far', c)
+            self.assertIn('property="og:url" content="https://www.printhubug.com/cares"', c)
+            o = self.client.get('/orders/5').content.decode()
+            self.assertIn('og:title" content="PrintHub - Kabale University printing"', o)
+        shutil.rmtree(d, ignore_errors=True)
