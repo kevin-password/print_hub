@@ -1,0 +1,45 @@
+name: Android app
+
+# Run it from GitHub: Actions > Android app > Run workflow. The finished file is under "Artifacts" on the run page.
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: 'What to build'
+        type: choice
+        default: apk
+        options: [apk, aab]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Install packages
+        run: npm install --legacy-peer-deps
+      - name: Match package versions to the Expo version
+        run: npx expo install --fix -- --legacy-peer-deps
+      - name: Create the Android project
+        run: npx expo prebuild --platform android --no-install
+      - name: Build
+        working-directory: mobile/android
+        run: |
+          chmod +x gradlew
+          if [ "${{ github.event.inputs.build }}" = "aab" ]; then ./gradlew bundleRelease --no-daemon; else ./gradlew assembleRelease --no-daemon; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: printhub-android-${{ github.event.inputs.build || 'apk' }}
+          path: |
+            mobile/android/app/build/outputs/apk/release/*.apk
+            mobile/android/app/build/outputs/bundle/release/*.aab

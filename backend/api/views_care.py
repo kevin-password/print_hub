@@ -2,18 +2,21 @@
 from datetime import date
 from decimal import Decimal
 
+import re
+
 from django.db import transaction
+from django.http import Http404, HttpResponse
 from django.db.models import Count, Q, Sum
 from django.db.models.functions import TruncMonth
 from django.utils import timezone
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
 from finances.models import MerchantSettings
 from . import care, wallet
 from .audit import audit
-from .models import CareDonation, CareSchool, CareSettings, CareSpend, CareVolunteer
+from .models import CareDonation, CareSchool, CareSettings, CareSpend, CareUpdate, CareVolunteer
 from .permissions import IsAdminRole
 from .throttles import CareThrottle
 from .utils import as_decimal, clean_text, money, normalize_ug_phone
@@ -36,7 +39,7 @@ def _school(s):
 def _spend(x):
     return {'id': x.id, 'spent_on': x.spent_on, 'amount': money(x.amount), 'category': x.category,
             'category_label': dict(CareSpend.CATEGORIES).get(x.category, x.category), 'description': x.description,
-            'school': x.school.name if x.school_id else '', 'school_id': x.school_id, 'receipt': x.receipt}
+            'school': x.school.name if x.school_id else '', 'school_id': x.school_id, 'receipt': x.receipt, 'has_photo': bool(x.receipt_photo)}
 
 
 def _donation(d):
@@ -53,8 +56,53 @@ def _totals():
 
 
 def _merchants():
-    return [{'method': m, 'phone': s.merchant_phone, 'name': s.merchant_name}
-            for m in ('mtn', 'airtel') for s in [MerchantSettings.get_merchant(m)] if s]
+    """The fund's own mobile-money numbers when set, otherwise the printing numbers."""
+    st = CareSettings.load()
+    own = {'mtn': (st.mtn_phone, st.mtn_name), 'airtel': (st.airtel_phone, st.airtel_name)}
+    out = []
+    for m in ('mtn', 'airtel'):
+        phone, name = own[m]
+        if phone:
+            out.append({'method': m, 'phone': phone, 'name': name or st.title, 'fund': True})
+            continue
+        s = MerchantSettings.get_merchant(m)
+        if s:
+            out.append({'method': m, 'phone': s.merchant_phone, 'name': s.merchant_name, 'fund': False})
+    return out
+
+
+PHOTO_RE = re.compile(r'^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$')
+
+
+def _photo(value):
+    """Accept a small image as a data URL (the browser shrinks it first). Returns (ok, text)."""
+    value = (value or '').strip()
+    if not value:
+        return True, ''
+    if len(value) > 450000 or not PHOTO_RE.match(value):
+        return False, ''
+    return True, value
+
+
+def _update(u):
+    return {'id': u.id, 'title': u.title, 'body': u.body, 'happened_on': u.happened_on,
+            'school': u.school.name if u.school_id else '', 'school_id': u.school_id, 'has_photo': bool(u.photo)}
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def photo(request, kind, obj_id):
+    """Serve a stored photo (timeline story or receipt) as a real image so it can be cached."""
+    import base64
+    model = (CareUpdate if kind == 'update' else CareSpend if kind == 'receipt' else None)
+    row = model.objects.filter(pk=obj_id).first() if model else None
+    data = (row.photo if kind == 'update' else row.receipt_photo) if row else ''
+    if not data:
+        raise Http404
+    head, b64 = data.split(',', 1)
+    resp = HttpResponse(base64.b64decode(b64), content_type=head[5:].split(';')[0])
+    resp['Cache-Control'] = 'public, max-age=86400'
+    return resp
 
 
 # ---------------------------------------------------------------- public
@@ -72,9 +120,22 @@ def overview(request):
         'recent': [{'who': _who(d), 'amount': money(d.amount), 'school': d.school.name if d.school_id else '',
                     'created_at': d.created_at} for d in recent],
         'spending': [_spend(x) for x in CareSpend.objects.select_related('school')[:10]],
+        'updates': [_update(u) for u in CareUpdate.objects.select_related('school')[:12]],
         'merchants': _merchants(),
         'roundups': [200, 500, 1000],
     })
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def mine(request):
+    """What this signed-in person has given, and what their invites have pledged on their behalf."""
+    qs = CareDonation.objects.filter(user=request.user)
+    def tot(**kw):
+        return money(qs.filter(**kw).aggregate(t=Sum('amount'))['t'] or 0)
+    return Response({'given': tot(status='confirmed', source__in=['donate', 'roundup', 'sponsor']),
+                     'invites': tot(source='referral'), 'invite_count': qs.filter(source='referral').count(),
+                     'gifts': qs.filter(status='confirmed').count()})
 
 
 @api_view(['POST'])
@@ -112,6 +173,7 @@ def donate(request):
             wallet.credit(u, -amount, 'care', '', 'Gift for children')
             don = CareDonation.objects.create(user=u, school=school, name=name, anonymous=anonymous, amount=amount,
                                               source=source, method='wallet', status='confirmed', decided_at=timezone.now())
+        care.thank(don)
         return Response({'detail': 'Thank you! Your gift is in the fund.', 'donation': _donation(don)}, status=201)
 
     tx = clean_text(d.get('transaction_id'), 100).upper()
@@ -189,6 +251,9 @@ def admin_overview(request):
         'settings': {'title': st.title, 'tagline': st.tagline, 'story': st.story, 'learners_reached': st.learners_reached,
                      'schools_reached': st.schools_reached, 'contact_phone': st.contact_phone},
         'totals': _totals(),
+        'pledged': [_donation(d) for d in CareDonation.objects.filter(status='pledged').select_related('school', 'user')],
+        'updates': [_update(u) for u in CareUpdate.objects.select_related('school')[:40]],
+        'fund_accounts': {'mtn_phone': st.mtn_phone, 'mtn_name': st.mtn_name, 'airtel_phone': st.airtel_phone, 'airtel_name': st.airtel_name},
         'pending': [_donation(d) for d in CareDonation.objects.filter(status='pending').select_related('school', 'user')],
         'donations': [_donation(d) for d in CareDonation.objects.exclude(status='pending').select_related('school', 'user')[:40]],
         'schools': [_school(s) for s in CareSchool.objects.all()],
@@ -217,6 +282,8 @@ def admin_act(request):
             don.decided_at = timezone.now()
             don.save()
         audit(me, f'care_{act}', f'gift-{don.id}', f'UGX {int(don.amount):,}')
+        if act == 'confirm':
+            care.thank(don)
         return Response({'detail': 'Gift confirmed.' if act == 'confirm' else 'Gift rejected.'})
 
     if act == 'cash':      # a gift handed over in person
@@ -247,8 +314,11 @@ def admin_act(request):
             return _bad('Please correct the highlighted fields.', errors=errors)
         cat = d.get('category') if d.get('category') in dict(CareSpend.CATEGORIES) else 'other'
         school = CareSchool.objects.filter(pk=d.get('school_id')).first() if d.get('school_id') else None
+        ok, pic = _photo(d.get('receipt_photo'))
+        if not ok:
+            return _bad('That photo is too big or not a picture. Try again.', errors={'receipt_photo': 'Choose a smaller picture.'})
         x = CareSpend.objects.create(spent_on=when, amount=amount, category=cat, description=desc, school=school,
-                                     receipt=clean_text(d.get('receipt'), 200), recorded_by=me)
+                                     receipt=clean_text(d.get('receipt'), 200), receipt_photo=pic, recorded_by=me)
         audit(me, 'care_spend', f'spend-{x.id}', f'UGX {int(amount):,} {desc}')
         return Response({'detail': 'Spending recorded.'}, status=201)
 
@@ -283,8 +353,38 @@ def admin_act(request):
         st.learners_reached = int(as_decimal(d.get('learners_reached'), 0) or 0)
         st.schools_reached = int(as_decimal(d.get('schools_reached'), 0) or 0)
         st.contact_phone = clean_text(d.get('contact_phone'), 20)
+        st.mtn_phone = clean_text(d.get('mtn_phone'), 20)
+        st.mtn_name = clean_text(d.get('mtn_name'), 100)
+        st.airtel_phone = clean_text(d.get('airtel_phone'), 20)
+        st.airtel_name = clean_text(d.get('airtel_name'), 100)
         st.save()
         return Response({'detail': 'Page updated.'})
+
+    if act == 'pledge_paid':     # PrintHub put the pledged money into the fund
+        n = CareDonation.objects.filter(pk=d.get('id'), status='pledged').update(status='confirmed', decided_at=timezone.now())
+        if not n:
+            return _bad('That pledge was not found.', 404)
+        audit(me, 'care_pledge_paid', f"gift-{d.get('id')}")
+        return Response({'detail': 'Marked as paid into the fund.'})
+
+    if act == 'delete_update':
+        CareUpdate.objects.filter(pk=d.get('id')).delete()
+        return Response({'detail': 'Removed.'})
+
+    if act == 'update':
+        title = clean_text(d.get('title'), 120)
+        try:
+            when = date.fromisoformat(str(d.get('happened_on') or timezone.localdate()))
+        except ValueError:
+            return _bad('Enter a valid date.', errors={'happened_on': 'Enter a valid date.'})
+        if not title:
+            return _bad('Give the story a title.', errors={'title': 'Give the story a title.'})
+        ok, pic = _photo(d.get('photo'))
+        if not ok:
+            return _bad('That photo is too big or not a picture. Try again.', errors={'photo': 'Choose a smaller picture.'})
+        school = CareSchool.objects.filter(pk=d.get('school_id')).first() if d.get('school_id') else None
+        CareUpdate.objects.create(title=title, body=clean_text(d.get('body'), 2000), happened_on=when, school=school, photo=pic)
+        return Response({'detail': 'Story published.'}, status=201)
 
     if act == 'volunteer':
         v = CareVolunteer.objects.filter(pk=d.get('id')).first()

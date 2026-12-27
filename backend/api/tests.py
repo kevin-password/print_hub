@@ -942,3 +942,127 @@ class LinkPreviewTests(BaseCase):
             o = self.client.get('/orders/5').content.decode()
             self.assertIn('og:title" content="PrintHub - Kabale University printing"', o)
         shutil.rmtree(d, ignore_errors=True)
+
+
+class CaresMoreTests(BaseCase):
+    def setUp(self):
+        super().setUp()
+        from api import wallet
+        wallet.credit(self.client_user, 5000, 'topup', 't')
+
+    def test_fund_account_replaces_printing_number(self):
+        self.as_user(self.admin)
+        r = self.client.post('/api/v1/care/admin/act/', {'action': 'settings', 'title': 'Cares', 'mtn_phone': '0779999999', 'mtn_name': 'Kids Fund'}, format='json')
+        self.assertEqual(r.status_code, 200, r.content)
+        self.client.credentials()
+        m = {x['method']: x for x in self.client.get('/api/v1/care/').json()['merchants']}
+        self.assertEqual(m['mtn']['phone'], '0779999999')
+        self.assertTrue(m['mtn']['fund'])
+
+    def test_thank_you_notification_on_confirm_and_wallet_gift(self):
+        from notifications.models import Notification
+        self.as_user(self.client_user)
+        self.client.post('/api/v1/care/donate/', {'amount': 1000, 'payment_method': 'wallet'}, format='json')
+        self.assertEqual(Notification.objects.filter(user=self.client_user, notification_type='care_thanks').count(), 1)
+        g = self.client.post('/api/v1/care/donate/', {'amount': 2000, 'payment_method': 'mtn', 'customer_phone': '0772000000', 'transaction_id': 'TX9'}, format='json').json()['donation']['id']
+        self.as_user(self.admin)
+        self.client.post('/api/v1/care/admin/act/', {'action': 'confirm', 'id': g}, format='json')
+        self.assertEqual(Notification.objects.filter(user=self.client_user, notification_type='care_thanks').count(), 2)
+
+    def test_story_with_photo_and_receipt_photo(self):
+        pic = 'data:image/jpeg;base64,/9j/4AAQSkZJRg=='
+        self.as_user(self.admin)
+        r = self.client.post('/api/v1/care/admin/act/', {'action': 'update', 'title': 'Reading day', 'body': 'Fun', 'photo': pic}, format='json')
+        self.assertEqual(r.status_code, 201, r.content)
+        bad = self.client.post('/api/v1/care/admin/act/', {'action': 'update', 'title': 'x', 'photo': 'http://evil/x.js'}, format='json')
+        self.assertEqual(bad.status_code, 400)
+        self.client.post('/api/v1/care/admin/act/', {'action': 'spend', 'amount': 500, 'description': 'Pens', 'receipt_photo': pic}, format='json')
+        self.client.credentials()
+        d = self.client.get('/api/v1/care/').json()
+        self.assertTrue(d['updates'][0]['has_photo'])
+        self.assertTrue(d['spending'][0]['has_photo'])
+        img = self.client.get(f"/api/v1/care/photo/update/{d['updates'][0]['id']}/")
+        self.assertEqual((img.status_code, img['Content-Type']), (200, 'image/jpeg'))
+        self.assertEqual(self.client.get('/api/v1/care/photo/receipt/99999/').status_code, 404)
+
+    def test_referral_pledge_after_first_paid_order(self):
+        from referrals.models import Referral
+        from payments.models import Payment
+        from api.models import CareDonation
+        from api.views_payments import _approve
+        Referral.objects.create(referrer=self.client_user, referee=self.agent, status='registered')
+        o = self.make_order(user=self.agent)
+        p = Payment.objects.create(order=o, user=self.agent, amount=2000, payment_method='mtn', payment_type='full',
+                                   customer_phone='0772000000', transaction_id='R1', status='pending')
+        self.assertTrue(_approve(p, self.admin))
+        pl = CareDonation.objects.get(source='referral')
+        self.assertEqual((pl.status, float(pl.amount), pl.user_id), ('pledged', 200.0, self.client_user.id))
+        self.assertEqual(self.client.get('/api/v1/care/').json()['totals']['raised'], 0)
+        self.as_user(self.admin)
+        self.client.post('/api/v1/care/admin/act/', {'action': 'pledge_paid', 'id': pl.id}, format='json')
+        self.assertEqual(self.client.get('/api/v1/care/').json()['totals']['raised'], 200)
+
+    def test_client_error_reports_group_and_admin_only(self):
+        body = {'kind': 'crash', 'message': 'x is undefined', 'page': 'https://www.printhubug.com/orders/12?a=1', 'source': 'Orders.jsx:10'}
+        self.assertEqual(self.client.post('/api/v1/client-errors/', body, format='json').status_code, 200)
+        body['page'] = 'https://www.printhubug.com/orders/77'
+        self.client.post('/api/v1/client-errors/', body, format='json')
+        self.assertEqual(self.client.post('/api/v1/client-errors/', {'message': ''}, format='json').status_code, 400)
+        self.as_user(self.client_user)
+        self.assertEqual(self.client.get('/api/v1/staff/client-errors/').status_code, 403)
+        self.as_user(self.admin)
+        r = self.client.get('/api/v1/staff/client-errors/').json()
+        self.assertEqual(r['open'], 1)
+        row = r['results'][0]
+        self.assertEqual((row['count'], row['page']), (2, '/orders/:id'))
+        self.client.post(f"/api/v1/staff/client-errors/{row['id']}/", {'action': 'resolve'}, format='json')
+        self.assertEqual(self.client.get('/api/v1/staff/client-errors/').json()['open'], 0)
+
+    def test_my_giving_summary(self):
+        self.as_user(self.client_user)
+        self.client.post('/api/v1/care/donate/', {'amount': 1000, 'payment_method': 'wallet'}, format='json')
+        r = self.client.get('/api/v1/care/mine/').json()
+        self.assertEqual((r['given'], r['gifts']), (1000, 1))
+
+
+class MobileApiTests(BaseCase):
+    def test_expo_token_save_and_remove(self):
+        from api.models import ExpoPushToken
+        self.as_user(self.client_user)
+        tok = 'ExponentPushToken[abc123]'
+        self.assertEqual(self.client.post('/api/v1/notifications/expo-token/', {'token': 'nope'}, format='json').status_code, 400)
+        self.assertEqual(self.client.post('/api/v1/notifications/expo-token/', {'token': tok, 'platform': 'android'}, format='json').status_code, 200)
+        self.assertEqual(ExpoPushToken.objects.filter(user=self.client_user).count(), 1)
+        self.client.delete('/api/v1/notifications/expo-token/', {'token': tok}, format='json')
+        self.assertEqual(ExpoPushToken.objects.count(), 0)
+
+    def test_version_is_public(self):
+        r = self.client.get('/api/v1/app/version/')
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('latest', r.json())
+
+    def test_delete_account_needs_password_and_erases_details(self):
+        self.as_user(self.client_user)
+        self.assertEqual(self.client.post('/api/v1/auth/delete-account/', {'password': 'wrong'}, format='json').status_code, 400)
+        r = self.client.post('/api/v1/auth/delete-account/', {'password': 'secret-pass-1'}, format='json')
+        self.assertEqual(r.status_code, 200, r.content)
+        self.client_user.refresh_from_db()
+        self.assertFalse(self.client_user.is_active)
+        self.assertEqual(self.client_user.email, f'deleted-{self.client_user.pk}@deleted.invalid')
+        self.client.credentials()
+        login = self.client.post('/api/v1/auth/login/', {'username': 'alice', 'password': 'secret-pass-1'}, format='json')
+        self.assertIn(login.status_code, (400, 401, 403))
+
+    def test_staff_cannot_self_delete(self):
+        self.as_user(self.admin)
+        self.assertEqual(self.client.post('/api/v1/auth/delete-account/', {'password': 'secret-pass-1'}, format='json').status_code, 403)
+
+    def test_push_is_sent_for_new_notification(self):
+        from unittest import mock
+        from api.models import ExpoPushToken
+        from notifications.models import Notification
+        ExpoPushToken.objects.create(user=self.client_user, token='ExponentPushToken[zzz]')
+        with mock.patch('api.expo_push._send') as sent, mock.patch('api.expo_push.threading.Thread') as th, \
+                mock.patch('api.expo_push.transaction.on_commit', side_effect=lambda f: f()):
+            Notification.create_notification(self.client_user, 'order_ready', 'Ready', 'Your order is ready', '/orders/1')
+        self.assertTrue(th.called)

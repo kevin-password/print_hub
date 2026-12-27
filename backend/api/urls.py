@@ -5,6 +5,8 @@ from . import views_email as mail
 from . import views_outbox as outbox
 from . import views_worker as worker
 from . import views_care as cares
+from . import views_errors as errs
+from . import views_mobile as mobile
 from . import views_more as more
 from . import views_drop as drop
 from . import (views_auth as auth, views_finance as fin, views_misc as misc, views_orders as orders,
@@ -112,7 +114,15 @@ urlpatterns = [
     path('email/prefs/', mail.email_prefs),
     path('care/', cares.overview),
     path('care/donate/', cares.donate),
+    path('care/mine/', cares.mine),
     path('care/volunteer/', cares.volunteer),
+    path('care/photo/<str:kind>/<int:obj_id>/', cares.photo),
+    path('client-errors/', errs.report),
+    path('notifications/expo-token/', mobile.expo_token),
+    path('app/version/', mobile.app_version),
+    path('auth/delete-account/', mobile.delete_account),
+    path('staff/client-errors/', errs.listing),
+    path('staff/client-errors/<int:err_id>/', errs.action),
     path('care/admin/', cares.admin_overview),
     path('care/admin/act/', cares.admin_act),
     path('worker/whatsapp/next/', worker.whatsapp_next),

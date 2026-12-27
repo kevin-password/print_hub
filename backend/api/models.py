@@ -210,6 +210,11 @@ class CareSettings(models.Model):
     learners_reached = models.PositiveIntegerField(default=0)
     schools_reached = models.PositiveIntegerField(default=0)
     contact_phone = models.CharField(max_length=20, blank=True)
+    # a separate mobile-money account for the fund (falls back to the printing numbers when empty)
+    mtn_phone = models.CharField(max_length=20, blank=True)
+    mtn_name = models.CharField(max_length=100, blank=True)
+    airtel_phone = models.CharField(max_length=20, blank=True)
+    airtel_name = models.CharField(max_length=100, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     @classmethod
@@ -263,6 +268,7 @@ class CareSpend(models.Model):
     description = models.CharField(max_length=200)
     school = models.ForeignKey(CareSchool, null=True, blank=True, on_delete=models.SET_NULL, related_name='spends')
     receipt = models.CharField(max_length=200, blank=True)       # receipt number or a link to a photo
+    receipt_photo = models.TextField(blank=True)                 # small JPEG as a data URL, kept in the database
     recorded_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -281,3 +287,44 @@ class CareVolunteer(models.Model):
 
     class Meta:
         ordering = ['-created_at']
+
+
+class CareUpdate(models.Model):
+    """A story on the impact timeline: what we did, where, with a photo if the school and parents agreed."""
+    title = models.CharField(max_length=120)
+    body = models.TextField(blank=True)
+    happened_on = models.DateField()
+    school = models.ForeignKey(CareSchool, null=True, blank=True, on_delete=models.SET_NULL, related_name='updates')
+    photo = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-happened_on', '-id']
+
+
+class ClientError(models.Model):
+    """A crash or failed request seen in someone's browser. Same problem on the same page is one row with a count."""
+    fingerprint = models.CharField(max_length=40, unique=True)
+    kind = models.CharField(max_length=12, default='crash')      # crash, promise, api
+    message = models.CharField(max_length=300)
+    stack = models.TextField(blank=True)
+    page = models.CharField(max_length=200, blank=True)          # where in the app it happened
+    source = models.CharField(max_length=200, blank=True)        # file and line, or the API path
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    device = models.CharField(max_length=200, blank=True)
+    build = models.CharField(max_length=40, blank=True)
+    count = models.PositiveIntegerField(default=1)
+    resolved = models.BooleanField(default=False)
+    first_seen = models.DateTimeField(auto_now_add=True)
+    last_seen = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['resolved', '-last_seen']
+
+
+class ExpoPushToken(models.Model):
+    """A phone running the native app, so notifications can reach it even when the app is closed."""
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='expo_tokens')
+    token = models.CharField(max_length=200, unique=True)
+    platform = models.CharField(max_length=12, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)

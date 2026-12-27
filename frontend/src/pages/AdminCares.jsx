@@ -4,8 +4,24 @@ import { api } from '../lib/api';
 import { dateOnly, dateTime, ugx } from '../lib/format';
 import { useFetch, useForm, useTitle } from '../lib/hooks';
 import { useToast } from '../lib/store';
+import { shrinkPhoto } from '../lib/photo';
 
 const today = () => new Date().toISOString().slice(0, 10);
+
+function PhotoPick({ value, onChange, label = 'Photo (optional)' }) {
+  const toast = useToast();
+  const pick = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try { onChange(await shrinkPhoto(file)); } catch (err) { toast.error(err.message); }
+  };
+  return (
+    <Field label={label}>
+      <input type="file" accept="image/*" onChange={pick} />
+      {value && <div className="row" style={{ marginTop: '.4rem' }}><img src={value} alt="Preview" style={{ maxWidth: '8rem', borderRadius: 8 }} /><Button type="button" size="sm" variant="ghost" onClick={() => onChange('')}>Remove</Button></div>}
+    </Field>
+  );
+}
 
 function useAct(reload) {
   const toast = useToast();
@@ -19,6 +35,14 @@ function Gifts({ d, act }) {
   const f = useForm({ amount: '', name: '', school_id: '' });
   return (
     <div className="stack-lg">
+      {d.pledged.length > 0 && (
+        <section className="stack">
+          <h2>PrintHub pledges to pay in ({ugx(d.pledged.reduce((a, g) => a + g.amount, 0))})</h2>
+          <p className="muted small" style={{ margin: 0 }}>Each time a referred friend pays for their first order, PrintHub pledges a small gift in the referrer's name. It counts as raised only after you put the money into the fund and press the button.</p>
+          {d.pledged.map((g) => (
+            <div key={g.id} className="panel row between"><span>{ugx(g.amount)} for {g.name}. <span className="muted small">{g.note}</span></span><Button size="sm" variant="primary" onClick={() => act({ action: 'pledge_paid', id: g.id })}>Paid into the fund</Button></div>))}
+        </section>
+      )}
       <section className="stack">
         <h2>Waiting for you to confirm</h2>
         {d.pending.length === 0 ? <p className="muted">Nothing waiting.</p> : d.pending.map((g) => (
@@ -46,11 +70,11 @@ function Gifts({ d, act }) {
 }
 
 function Spending({ d, act }) {
-  const f = useForm({ spent_on: today(), amount: '', category: 'books', description: '', school_id: '', receipt: '' });
+  const f = useForm({ spent_on: today(), amount: '', category: 'books', description: '', school_id: '', receipt: '', receipt_photo: '' });
   const [errors, setErrors] = useState({});
   const save = async () => {
     const r = await act({ action: 'spend', ...f.values });
-    if (r === true) { f.setValues({ ...f.values, amount: '', description: '', receipt: '' }); setErrors({}); }
+    if (r === true) { f.setValues({ ...f.values, amount: '', description: '', receipt: '', receipt_photo: '' }); setErrors({}); }
     else if (r?.errors) setErrors(r.errors);
   };
   return (
@@ -63,10 +87,12 @@ function Spending({ d, act }) {
         <Field label="Type"><select {...f.bind('category')}>{d.categories.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}</select></Field>
         <Field label="School (optional)"><select {...f.bind('school_id')}><option value="">None</option>{d.schools.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></Field>
         <Field label="Receipt number or photo link" hint="Donors trust a fund more when every spend has a receipt. Keep the paper receipt safe."><input maxLength={200} {...f.bind('receipt')} /></Field>
+        <PhotoPick label="Photo of the receipt (cover phone numbers and names first)" value={f.values.receipt_photo} onChange={(v) => f.set('receipt_photo', v)} />
+        {errors.receipt_photo && <div className="alert error">{errors.receipt_photo}</div>}
         <div><Button variant="primary" onClick={save}>Save spending</Button></div>
       </section>
       <div className="table-wrap"><table><thead><tr><th>Date</th><th>What</th><th>Amount</th><th>Receipt</th><th /></tr></thead>
-        <tbody>{d.spending.map((x) => <tr key={x.id}><td data-label="Date">{dateOnly(x.spent_on)}</td><td data-label="What">{x.description}<div className="muted small">{x.category_label}{x.school ? `, ${x.school}` : ''}</div></td><td data-label="Amount">{ugx(x.amount)}</td><td data-label="Receipt">{x.receipt || <span className="bad">Missing</span>}</td><td><Button size="sm" variant="ghost" onClick={() => window.confirm('Remove this line?') && act({ action: 'delete_spend', id: x.id })}>Remove</Button></td></tr>)}</tbody></table></div>
+        <tbody>{d.spending.map((x) => <tr key={x.id}><td data-label="Date">{dateOnly(x.spent_on)}</td><td data-label="What">{x.description}<div className="muted small">{x.category_label}{x.school ? `, ${x.school}` : ''}</div></td><td data-label="Amount">{ugx(x.amount)}</td><td data-label="Receipt">{x.receipt || x.has_photo ? <>{x.receipt}{x.has_photo && <> <a href={`/api/v1/care/photo/receipt/${x.id}/`} target="_blank" rel="noopener">Photo</a></>}</> : <span className="bad">Missing</span>}</td><td><Button size="sm" variant="ghost" onClick={() => window.confirm('Remove this line?') && act({ action: 'delete_spend', id: x.id })}>Remove</Button></td></tr>)}</tbody></table></div>
     </div>
   );
 }
@@ -127,8 +153,28 @@ function Report({ d, year, setYear }) {
   );
 }
 
+function Stories({ d, act }) {
+  const f = useForm({ title: '', body: '', happened_on: today(), school_id: '', photo: '' });
+  return (
+    <div className="stack-lg">
+      <section className="panel stack" style={{ maxWidth: '32rem' }}>
+        <h2>Add a story to the timeline</h2>
+        <Field label="Title"><input maxLength={120} {...f.bind('title')} /></Field>
+        <Field label="Date"><input type="date" {...f.bind('happened_on')} /></Field>
+        <Field label="What happened"><textarea rows={4} maxLength={2000} {...f.bind('body')} /></Field>
+        <Field label="School (optional)"><select {...f.bind('school_id')}><option value="">None</option>{d.schools.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></Field>
+        <PhotoPick label="Photo (only with permission from the school and parents)" value={f.values.photo} onChange={(v) => f.set('photo', v)} />
+        <div><Button variant="primary" disabled={!f.values.title.trim()} onClick={async () => { if (await act({ action: 'update', ...f.values }) === true) f.setValues({ title: '', body: '', happened_on: today(), school_id: '', photo: '' }); }}>Publish story</Button></div>
+      </section>
+      <div className="stack">{d.updates.map((u) => (
+        <div key={u.id} className="panel row between"><span><strong>{u.title}</strong> <span className="muted small">{dateOnly(u.happened_on)}{u.school ? `, ${u.school}` : ''}{u.has_photo ? ', with photo' : ''}</span></span>
+          <Button size="sm" variant="ghost" onClick={() => window.confirm('Remove this story?') && act({ action: 'delete_update', id: u.id })}>Remove</Button></div>))}</div>
+    </div>
+  );
+}
+
 function PageText({ d, act }) {
-  const f = useForm({ ...d.settings });
+  const f = useForm({ ...d.settings, ...d.fund_accounts });
   return (
     <section className="panel stack" style={{ maxWidth: '36rem' }}>
       <h2>Public page text</h2>
@@ -138,6 +184,14 @@ function PageText({ d, act }) {
       <Field label="Learners reached"><input type="number" min="0" {...f.bind('learners_reached')} /></Field>
       <Field label="Schools reached"><input type="number" min="0" {...f.bind('schools_reached')} /></Field>
       <Field label="Contact phone"><input type="tel" {...f.bind('contact_phone')} /></Field>
+      <h3 style={{ marginBottom: 0 }}>Separate fund accounts</h3>
+      <p className="muted small" style={{ margin: 0 }}>Use mobile-money numbers that belong to the fund, not to the print shop. Leave empty to use the printing numbers.</p>
+      <div className="grid cols-2">
+        <Field label="MTN number"><input type="tel" {...f.bind('mtn_phone')} /></Field>
+        <Field label="Name on MTN account"><input {...f.bind('mtn_name')} /></Field>
+        <Field label="Airtel number"><input type="tel" {...f.bind('airtel_phone')} /></Field>
+        <Field label="Name on Airtel account"><input {...f.bind('airtel_name')} /></Field>
+      </div>
       <div><Button variant="primary" onClick={() => act({ action: 'settings', ...f.values }, 'Page updated.')}>Save page</Button></div>
     </section>
   );
@@ -156,10 +210,11 @@ export default function AdminCares() {
     <div className="wrap page stack-lg">
       <PageHead title="PrintHub Cares fund" sub="Gifts in, spending out, and the public page." />
       <div className="grid cols-4"><Stat value={ugx(t.raised)} label="Raised" /><Stat value={ugx(t.spent)} label="Spent" /><Stat value={ugx(t.available)} label="Available" /><Stat value={data.pending.length} label="Gifts to confirm" tone={data.pending.length ? 'warn' : ''} /></div>
-      <Tabs value={tab} onChange={setTab} tabs={[{ value: 'gifts', label: 'Gifts' }, { value: 'spend', label: 'Spending' }, { value: 'schools', label: 'Schools' }, { value: 'vols', label: 'Volunteers' }, { value: 'report', label: 'Report' }, { value: 'page', label: 'Page text' }]} />
+      <Tabs value={tab} onChange={setTab} tabs={[{ value: 'gifts', label: 'Gifts' }, { value: 'spend', label: 'Spending' }, { value: 'schools', label: 'Schools' }, { value: 'stories', label: 'Timeline' }, { value: 'vols', label: 'Volunteers' }, { value: 'report', label: 'Report' }, { value: 'page', label: 'Page text' }]} />
       {tab === 'gifts' && <Gifts d={data} act={act} />}
       {tab === 'spend' && <Spending d={data} act={act} />}
       {tab === 'schools' && <Schools d={data} act={act} />}
+      {tab === 'stories' && <Stories d={data} act={act} />}
       {tab === 'vols' && <Volunteers d={data} act={act} />}
       {tab === 'report' && <Report d={data} year={year} setYear={setYear} />}
       {tab === 'page' && <PageText d={data} act={act} />}

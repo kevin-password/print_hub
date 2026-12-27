@@ -5,7 +5,10 @@ import App from './App';
 import ErrorBoundary from './components/ErrorBoundary';
 import { I18nProvider } from './lib/i18n';
 import { AuthProvider, ConfigProvider, ToastProvider } from './lib/store';
+import { installErrorReporting } from './lib/report';
 import './styles.css';
+
+installErrorReporting();
 
 createRoot(document.getElementById('root')).render(
   <React.StrictMode>

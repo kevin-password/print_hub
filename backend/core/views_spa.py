@@ -21,6 +21,7 @@ PAGES = {
     'share': ('Nearby share - PrintHub', 'Send files to a phone or laptop near you in seconds. No account needed.'),
     'live-board': ('Live print board - PrintHub', 'See which orders are printing and ready to collect right now.'),
     'documents/new': ('Document help - PrintHub', 'Need a CV, report or assignment typed and printed? Ask PrintHub.'),
+    'privacy': ('Privacy policy - PrintHub', 'What PrintHub keeps about you, why, and how to delete your account.'),
     'auth/login': ('Sign in - PrintHub', 'Sign in to print, pay and track your orders.'),
     'auth/register': ('Create a PrintHub account', 'Join PrintHub to print at Kabale University stations and pay with mobile money.'),
 }

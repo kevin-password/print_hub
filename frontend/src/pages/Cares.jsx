@@ -5,6 +5,9 @@ import { api } from '../lib/api';
 import { dateOnly, num, timeAgo, ugx } from '../lib/format';
 import { useFetch, useForm, useTitle } from '../lib/hooks';
 import { useAuth, useToast } from '../lib/store';
+import { shareCard } from '../lib/shareCard';
+
+const SITE = 'https://www.printhubug.com/cares';
 
 function Bar({ value, goal }) {
   const pct = goal > 0 ? Math.min(100, Math.round((value / goal) * 100)) : 0;
@@ -26,7 +29,12 @@ function GiveForm({ merchants, schools, school, onDone }) {
       setDone(r.detail); toast.success(r.detail); onDone?.();
     } catch (err) { f.setErrors(err.errors || {}); toast.error(err.message); } finally { setBusy(false); }
   };
-  if (done) return <div className="alert ok" role="status">{done}</div>;
+  if (done) return (
+    <div className="stack">
+      <div className="alert ok" role="status">{done}</div>
+      <div><Button variant="ghost" onClick={() => shareCard({ kicker: 'I gave to PrintHub Cares', headline: `I helped children in Kabale learn`, body: 'Join me. Every gift is listed with its receipt.' }, { text: 'I just gave to PrintHub Cares. Join me and help children in Kabale learn.', url: SITE })}>Share my good news</Button></div>
+    </div>
+  );
   return (
     <form className="stack" onSubmit={go}>
       <div className="row" style={{ flexWrap: 'wrap' }}>
@@ -40,7 +48,7 @@ function GiveForm({ merchants, schools, school, onDone }) {
         options={[{ value: 'mtn', label: 'MTN' }, { value: 'airtel', label: 'Airtel' }, ...(user ? [{ value: 'wallet', label: 'My wallet' }] : [])]} />
       {method !== 'wallet' && (
         <>
-          {m ? <p className="muted" style={{ margin: 0 }}>Send the amount to <strong>{m.phone}</strong> ({m.name}). Then fill in the details below so we can confirm your gift.</p>
+          {m ? <p className="muted" style={{ margin: 0 }}>Send the amount to <strong>{m.phone}</strong> ({m.name}){m.fund ? ', the fund\'s own account' : ''}. Then fill in the details below so we can confirm your gift.</p>
             : <p className="muted">This network is not set up yet. Try the other one.</p>}
           <Field label="Your phone number" error={f.errors.customer_phone}><input type="tel" required {...f.bind('customer_phone')} /></Field>
           <Field label="Transaction ID" error={f.errors.transaction_id}><input required {...f.bind('transaction_id')} /></Field>
@@ -82,14 +90,15 @@ export default function Cares() {
   const [give, setGive] = useState(null);      // null | {school?}
   if (error) return <div className="wrap page"><ErrorBox error={error} retry={reload} /></div>;
   if (loading || !data) return <div className="wrap page"><Skeleton n={4} h="6rem" /></div>;
-  const { settings: st, totals, schools, recent, spending, merchants } = data;
+  const { settings: st, totals, schools, recent, spending, merchants, updates = [] } = data;
+  const share = () => shareCard({ kicker: st.title, headline: `${ugx(totals.raised)} raised for children in Kabale`, body: `${num(st.learners_reached)} learners reached. Every shilling is listed with its receipt.` }, { text: `Help children in Kabale learn. ${st.title} has raised ${ugx(totals.raised)} so far.`, url: SITE });
   const open = (school) => { setGive({ school }); setTimeout(() => document.getElementById('give')?.scrollIntoView({ behavior: 'smooth' }), 50); };
   return (
     <div className="wrap page stack-lg">
       <section className="care-hero">
         <h1>{st.title}</h1>
         <p className="lead">{st.tagline}</p>
-        <div className="row"><Button variant="primary" onClick={() => open(null)}>Give to the children</Button><a className="btn ghost" href="#volunteer">Volunteer with us</a></div>
+        <div className="row"><Button variant="primary" onClick={() => open(null)}>Give to the children</Button><a className="btn ghost" href="#volunteer">Volunteer with us</a><Button variant="ghost" onClick={share}>Share this</Button></div>
       </section>
 
       <section className="grid cols-4">
@@ -118,6 +127,19 @@ export default function Cares() {
         )}
       </section>
 
+      {updates.length > 0 && (
+        <section className="stack">
+          <h2>What we have been doing</h2>
+          <ol className="care-timeline">{updates.map((u) => (
+            <li key={u.id}>
+              <div className="muted small">{dateOnly(u.happened_on)}{u.school ? `, ${u.school}` : ''}</div>
+              <strong>{u.title}</strong>
+              {u.body && <p style={{ margin: '.2rem 0 0', whiteSpace: 'pre-line' }}>{u.body}</p>}
+              {u.has_photo && <img className="care-photo" loading="lazy" alt={u.title} src={`/api/v1/care/photo/update/${u.id}/`} />}
+            </li>))}</ol>
+        </section>
+      )}
+
       {give && (
         <section id="give" className="panel stack" style={{ maxWidth: '34rem' }}>
           <h2>{give.school ? `Sponsor ${give.school.name}` : 'Give to the children'}</h2>
@@ -136,7 +158,7 @@ export default function Cares() {
         <section className="panel stack">
           <h2>Where the money went</h2>
           {spending.length === 0 ? <p className="muted">Nothing spent yet. Spending appears here with its receipt.</p> : (
-            <ul className="care-list">{spending.map((x) => <li key={x.id}><span><strong>{x.description}</strong><span className="muted small"> {dateOnly(x.spent_on)}{x.school ? `, ${x.school}` : ''}{x.receipt ? `, receipt ${x.receipt}` : ''}</span></span><span>{ugx(x.amount)}</span></li>)}</ul>
+            <ul className="care-list">{spending.map((x) => <li key={x.id}><span><strong>{x.description}</strong><span className="muted small"> {dateOnly(x.spent_on)}{x.school ? `, ${x.school}` : ''}{x.receipt ? `, receipt ${x.receipt}` : ''}</span>{x.has_photo && <> <a className="small" href={`/api/v1/care/photo/receipt/${x.id}/`} target="_blank" rel="noopener">See receipt</a></>}</span><span>{ugx(x.amount)}</span></li>)}</ul>
           )}
         </section>
       </div>

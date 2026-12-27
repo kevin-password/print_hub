@@ -367,6 +367,11 @@ def _try_auto_approve(payment):
 def _approve(payment, admin):
     if not payment.approve(approved_by=admin):
         return False
+    try:
+        from . import care
+        care.referral_pledge(payment)
+    except Exception as exc:
+        logger.warning('Care pledge failed: %s', exc)
     Notification.create_notification(
         user=payment.user, notification_type='payment_approved', title='Payment Approved',
         message=f'Your payment of {payment.amount} UGX for Order #{payment.order_id} has been approved.',

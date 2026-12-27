@@ -429,3 +429,7 @@ body { overflow-x: clip; }
 .care-list li { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; border-bottom: 1px solid #e8edf6; padding-bottom: .5rem; }
 .care-roundup { display: flex; justify-content: space-between; align-items: center; gap: .8rem; flex-wrap: wrap; padding: .7rem .9rem; border-radius: var(--radius); background: #fff4dc; }
 @media print { .nav, .foot, .alerts-prompt, .seg, .btn, nav { display: none !important; } .report { gap: 1rem; } }
+.care-timeline { list-style: none; margin: 0; padding: 0 0 0 1.1rem; border-left: 3px solid var(--magenta); display: grid; gap: 1.3rem; }
+.care-timeline li { position: relative; }
+.care-timeline li::before { content: ''; position: absolute; left: -1.5rem; top: .35rem; width: .8rem; height: .8rem; border-radius: 50%; background: var(--magenta); border: 3px solid #fff; }
+.care-photo { margin-top: .6rem; max-width: min(100%, 26rem); border-radius: 12px; display: block; }

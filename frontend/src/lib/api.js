@@ -2,6 +2,7 @@
 const ROOT = import.meta.env.VITE_API_URL || '';
 const BASE = ROOT + '/api/v1';
 import { pendingStore } from './pending';
+import { reportError } from './report';
 
 const TOKEN_KEY = 'ph_token';
 const CACHE_PREFIX = 'ph_c:';
@@ -94,6 +95,7 @@ export async function request(path, { method = 'GET', body, params, form, raw, b
     if (res.status === 401 && token) window.dispatchEvent(new Event('ph:unauthorized'));
     let msg = (data && (data.detail || data.error)) || `Request failed (${res.status}).`;
     if (res.status === 429) msg = (data && data.detail) || 'Too many requests. Please wait a moment.';
+    if (res.status >= 500) reportError({ kind: 'api', message: `${method} ${path} failed (${res.status}): ${(data && (data.detail || data.error)) || ''}`.slice(0, 300), source: `${method} ${path.replace(/\/\d+/g, '/:id')}` });
     throw new ApiError(msg, res.status, data);
   }
   if (method === 'GET' && base === BASE && data && cacheable(path)) cacheSet(cacheKey(path, params), data);

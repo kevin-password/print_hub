@@ -1,5 +1,6 @@
 import { Component } from 'react';
 import { isChunkError, reloadForUpdate } from '../lib/lazyRetry';
+import { reportError } from '../lib/report';
 
 /** Stops one broken screen from blanking the whole app, and shows what went wrong. */
 export default class ErrorBoundary extends Component {
@@ -8,6 +9,7 @@ export default class ErrorBoundary extends Component {
   componentDidCatch(error, info) {
     console.error('Screen crashed:', error, info?.componentStack);
     if (isChunkError(error)) reloadForUpdate();
+    else reportError({ kind: 'crash', message: error?.message || String(error), stack: `${error?.stack || ''}\n${info?.componentStack || ''}`, source: String(info?.componentStack || '').trim().split('\n')[0]?.trim() });
   }
   componentDidUpdate(prev) { if (this.state.error && prev.resetKey !== this.props.resetKey) this.setState({ error: null }); }
   render() {

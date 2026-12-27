@@ -13,4 +13,6 @@ class ApiConfig(AppConfig):
         push.connect()
         from . import whatsapp
         whatsapp.connect()
+        from . import expo_push
+        expo_push.connect()
         from . import alerts  # noqa: F401  (registers the low-paper alert)

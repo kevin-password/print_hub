@@ -1,0 +1,70 @@
+{
+  "expo": {
+    "name": "PrintHub",
+    "slug": "printhub",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "image": "./assets/logo-mark.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#f5f8fd"
+    },
+    "android": {
+      "package": "com.printhubug.app",
+      "versionCode": 1,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#ffffff"
+      },
+      "permissions": [
+        "CAMERA",
+        "POST_NOTIFICATIONS",
+        "VIBRATE"
+      ],
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "category": [
+            "DEFAULT",
+            "BROWSABLE"
+          ],
+          "data": [
+            {
+              "scheme": "https",
+              "host": "www.printhubug.com",
+              "pathPrefix": "/orders"
+            }
+          ]
+        }
+      ]
+    },
+    "scheme": "printhub",
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "PrintHub uses the camera to scan documents and pickup codes."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "PrintHub needs your photos so you can print them.",
+          "cameraPermission": "PrintHub uses the camera to scan documents."
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "color": "#0b73d9"
+        }
+      ]
+    ],
+    "extra": {
+      "apiUrl": "https://www.printhubug.com"
+    }
+  }
+}

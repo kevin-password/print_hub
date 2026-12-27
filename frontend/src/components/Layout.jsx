@@ -139,7 +139,7 @@ function UserMenu() {
 
 function links(user, t) {
   if (!user) return [['/', t('nav.home'), true], ['/share', 'Nearby share'], ['/track', t('nav.track')], ['/documents/new', t('nav.docs')], ['/cares', 'PrintHub Cares']];
-  if (user.is_admin) return [['/admin', 'Orders', true], ['/admin/payments', t('nav.payments')], ['/admin/finance', 'Finance'], ['/queue', 'Print queue'], ['/cashup', 'Cash-up'], ['/issues', 'Problems'], ['/admin/documents', t('nav.documents')], ['/admin/email', 'Email everyone'], ['/admin/outbox', 'Outbox'], ['/admin/cares', 'Cares fund'], ['/admin/settings', 'Settings'], ['/share', 'Nearby share'], ['/live-board', 'Live board']];
+  if (user.is_admin) return [['/admin', 'Orders', true], ['/admin/payments', t('nav.payments')], ['/admin/finance', 'Finance'], ['/queue', 'Print queue'], ['/cashup', 'Cash-up'], ['/issues', 'Problems'], ['/admin/documents', t('nav.documents')], ['/admin/email', 'Email everyone'], ['/admin/outbox', 'Outbox'], ['/admin/cares', 'Cares fund'], ['/admin/errors', 'Errors'], ['/admin/settings', 'Settings'], ['/share', 'Nearby share'], ['/live-board', 'Live board']];
   if (user.is_agent) return [['/agent', 'Station orders', true], ['/earnings', 'Earnings'], ['/queue', 'Print queue'], ['/cashup', 'Cash-up'], ['/issues', 'Problems'], ['/share', 'Nearby share'], ['/live-board', 'Live board']];
   return [['/dashboard', t('nav.dashboard')], ['/upload', t('nav.new')], ['/orders', t('nav.orders')], ['/wallet', t('nav.wallet')], ['/share', 'Nearby share'], ['/documents', t('nav.documents')], ['/cares', 'PrintHub Cares']];
 }
