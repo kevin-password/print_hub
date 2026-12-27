@@ -328,3 +328,29 @@ class ExpoPushToken(models.Model):
     token = models.CharField(max_length=200, unique=True)
     platform = models.CharField(max_length=12, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
+
+
+class TelegramLink(models.Model):
+    """A staff member's private Telegram chat with the PrintHub bot."""
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='telegram_link')
+    chat_id = models.BigIntegerField()
+    tg_user_id = models.BigIntegerField(db_index=True)
+    tg_username = models.CharField(max_length=64, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class TelegramChat(models.Model):
+    """A Telegram group that receives alerts: one per station, or one for all admins."""
+    chat_id = models.BigIntegerField(unique=True)
+    kind = models.CharField(max_length=10)                       # station, admin
+    station = models.ForeignKey('stations.Station', null=True, blank=True, on_delete=models.CASCADE, related_name='+')
+    title = models.CharField(max_length=120, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class TelegramCode(models.Model):
+    """A short one-time code that proves who is linking a chat. Valid for 15 minutes."""
+    code = models.CharField(max_length=16, unique=True)
+    kind = models.CharField(max_length=10)                       # user, station, admin
+    ref_id = models.PositiveIntegerField(null=True, blank=True)  # user id or station id
+    expires_at = models.DateTimeField()

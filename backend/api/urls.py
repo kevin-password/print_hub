@@ -7,6 +7,7 @@ from . import views_worker as worker
 from . import views_care as cares
 from . import views_errors as errs
 from . import views_mobile as mobile
+from . import views_telegram as telegram_views
 from . import views_more as more
 from . import views_drop as drop
 from . import (views_auth as auth, views_finance as fin, views_misc as misc, views_orders as orders,
@@ -120,6 +121,14 @@ urlpatterns = [
     path('client-errors/', errs.report),
     path('notifications/expo-token/', mobile.expo_token),
     path('app/version/', mobile.app_version),
+    path('telegram/status/', telegram_views.status),
+    path('telegram/link-code/', telegram_views.link_code),
+    path('telegram/unlink/', telegram_views.unlink),
+    path('telegram/test/', telegram_views.test_message),
+    path('telegram/chat-code/', telegram_views.chat_code),
+    path('telegram/chat-remove/', telegram_views.chat_remove),
+    path('telegram/setup/', telegram_views.setup),
+    path('telegram/webhook/', telegram_views.webhook),
     path('auth/delete-account/', mobile.delete_account),
     path('staff/client-errors/', errs.listing),
     path('staff/client-errors/<int:err_id>/', errs.action),

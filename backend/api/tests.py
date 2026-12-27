@@ -1,4 +1,5 @@
 """API tests. Run with:  python manage.py test api"""
+import json
 import shutil
 import tempfile
 
@@ -1066,3 +1067,126 @@ class MobileApiTests(BaseCase):
                 mock.patch('api.expo_push.transaction.on_commit', side_effect=lambda f: f()):
             Notification.create_notification(self.client_user, 'order_ready', 'Ready', 'Your order is ready', '/orders/1')
         self.assertTrue(th.called)
+
+
+class TelegramTests(BaseCase):
+    def setUp(self):
+        super().setUp()
+        import os
+        from unittest import mock
+        self.sent = []
+        env = mock.patch.dict(os.environ, {'TELEGRAM_BOT_TOKEN': '123:abc', 'TELEGRAM_SYNC': '1'})
+        env.start()
+        self.addCleanup(env.stop)
+
+        def fake(method, payload=None):
+            self.sent.append((method, payload or {}))
+            return {'ok': True, 'result': {'username': 'printhub_bot'}}
+        p = mock.patch('api.telegram.call', side_effect=fake)
+        p.start()
+        self.addCleanup(p.stop)
+        from api import telegram
+        telegram._bot.clear()
+        self.hook = {'HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN': telegram.webhook_secret()}
+        self.client.credentials()
+
+    def texts(self, method='sendMessage'):
+        return [p for m, p in self.sent if m == method]
+
+    def post_update(self, update, key=True):
+        return self.client.post('/api/v1/telegram/webhook/', update, format='json', **(self.hook if key else {}))
+
+    def link(self, user, tg_id, chat_id=None):
+        from api.models import TelegramLink
+        return TelegramLink.objects.create(user=user, chat_id=chat_id or tg_id, tg_user_id=tg_id)
+
+    def test_webhook_needs_the_secret(self):
+        self.assertEqual(self.post_update({}, key=False).status_code, 401)
+        self.assertEqual(self.post_update({}).status_code, 200)
+
+    def test_staff_links_with_code_from_the_app(self):
+        from api.models import TelegramLink
+        self.as_user(self.admin)
+        r = self.client.post('/api/v1/telegram/link-code/', {}, format='json')
+        self.assertEqual(r.status_code, 200, r.content)
+        code = r.json()['code']
+        self.assertIn('t.me/printhub_bot?start=' + code, r.json()['url'])
+        self.client.credentials()
+        self.post_update({'message': {'chat': {'id': 555, 'type': 'private'}, 'from': {'id': 555, 'username': 'boss'}, 'text': f'/start {code}'}})
+        self.assertEqual(TelegramLink.objects.get(user=self.admin).chat_id, 555)
+        self.post_update({'message': {'chat': {'id': 556, 'type': 'private'}, 'from': {'id': 556}, 'text': f'/start {code}'}})   # code works once
+        self.assertEqual(TelegramLink.objects.count(), 1)
+
+    def test_admin_links_station_group_and_orders_go_there(self):
+        from api.models import TelegramChat
+        from stations.models import Station
+        st = Station.objects.first()
+        self.link(self.admin, 700)
+        self.as_user(self.admin)
+        code = self.client.post('/api/v1/telegram/chat-code/', {'kind': 'station', 'station_id': st.id}, format='json').json()['code']
+        self.client.credentials()
+        self.post_update({'message': {'chat': {'id': -900, 'type': 'group', 'title': 'Main desk'}, 'from': {'id': 700}, 'text': f'/link@printhub_bot {code}'}})
+        self.assertEqual(TelegramChat.objects.get().station_id, st.id)
+        o = self.make_order(station=st)
+        o.status = 'paid'
+        o.save()
+        sent = [p for p in self.texts() if p['chat_id'] == -900]
+        self.assertTrue(any(f'#{o.id}' in p['text'] for p in sent), self.sent)
+        self.assertIn('Start printing', json.dumps(sent[-1]))
+
+    def test_non_admin_cannot_link_a_group(self):
+        from api.models import TelegramChat
+        from api import telegram
+        self.link(self.agent, 701)
+        code = telegram.new_code('admin')
+        self.post_update({'message': {'chat': {'id': -901, 'type': 'group'}, 'from': {'id': 701}, 'text': f'/link {code}'}})
+        self.assertEqual(TelegramChat.objects.count(), 0)
+
+    def test_payment_alert_and_admin_approves_with_button(self):
+        from payments.models import Payment
+        self.link(self.admin, 800)
+        o = self.make_order(user=self.client_user)
+        p = Payment.objects.create(order=o, user=self.client_user, amount=o.total_price, payment_method='mtn', payment_type='full',
+                                   customer_phone='0772000000', transaction_id='TG1', status='pending')
+        self.assertTrue(any('Payment to check' in x['text'] and x['chat_id'] == 800 for x in self.texts()))
+        self.post_update({'callback_query': {'id': 'c1', 'from': {'id': 800}, 'data': f'p:approve:{p.id}', 'message': {'message_id': 5, 'chat': {'id': 800}}}})
+        p.refresh_from_db(); o.refresh_from_db()
+        self.assertEqual((p.status, o.status), ('approved', 'paid'))
+
+    def test_unlinked_person_cannot_press_buttons(self):
+        from payments.models import Payment
+        o = self.make_order(user=self.client_user)
+        p = Payment.objects.create(order=o, user=self.client_user, amount=o.total_price, payment_method='mtn', payment_type='full',
+                                   customer_phone='0772000000', transaction_id='TG2', status='pending')
+        self.post_update({'callback_query': {'id': 'c2', 'from': {'id': 999}, 'data': f'p:approve:{p.id}', 'message': {'message_id': 1, 'chat': {'id': 999}}}})
+        p.refresh_from_db()
+        self.assertEqual(p.status, 'pending')
+
+    def test_agent_button_only_for_own_station(self):
+        from stations.models import Station
+        mine, other = Station.objects.all()[:2]
+        self.agent.station = mine
+        self.agent.save()
+        self.link(self.agent, 802)
+        o = self.make_order(station=other)
+        o.status = 'paid'
+        o.save()
+        self.post_update({'callback_query': {'id': 'c3', 'from': {'id': 802}, 'data': f'o:printing:{o.id}', 'message': {'message_id': 1, 'chat': {'id': 802}}}})
+        o.refresh_from_db()
+        self.assertEqual(o.status, 'paid')
+        o2 = self.make_order(station=mine)
+        o2.status = 'paid'
+        o2.save()
+        self.post_update({'callback_query': {'id': 'c4', 'from': {'id': 802}, 'data': f'o:printing:{o2.id}', 'message': {'message_id': 1, 'chat': {'id': 802}}}})
+        o2.refresh_from_db()
+        self.assertEqual(o2.status, 'printing')
+
+    def test_setup_registers_webhook_with_secret(self):
+        self.as_user(self.admin)
+        r = self.client.post('/api/v1/telegram/setup/', {}, format='json')
+        self.assertEqual(r.status_code, 200, r.content)
+        hook = self.texts('setWebhook')[0]
+        self.assertTrue(hook['url'].endswith('/api/v1/telegram/webhook/'))
+        self.assertTrue(hook['secret_token'])
+        self.as_user(self.client_user)
+        self.assertEqual(self.client.post('/api/v1/telegram/setup/', {}, format='json').status_code, 403)

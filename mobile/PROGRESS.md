@@ -14,6 +14,9 @@ Rule: the owner works from Termux on a phone and has few tokens. Deliver numbere
 - Offline: GET copies cached, offline banner, in-app update banner, crash reports.
 - Build: `.github/workflows/android-apk.yml` (APK or AAB through GitHub Actions, no Expo account needed).
 
+## Also done (patch 43)
+- Telegram alerts: bot + webhook + station/admin groups + buttons (api/telegram.py, views_telegram.py, AdminTelegram.jsx, TelegramCard.jsx).
+
 ## Next
 1. Test the first APK on a real phone and fix what breaks (owner reports).
 2. Share-into-app (receive a file shared from another app) needs a native module such as expo-share-intent.
