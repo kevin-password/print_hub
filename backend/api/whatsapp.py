@@ -137,6 +137,9 @@ def _on_notification_saved(sender, instance, created, **kwargs):
     from .models import WhatsAppOptIn
     if not WhatsAppOptIn.objects.filter(user_id=instance.user_id, enabled=True).exists():
         return
+    from .models import TelegramLink
+    if TelegramLink.objects.filter(user_id=instance.user_id, muted=False).exists():      # they get it on Telegram instead
+        return
     text = f'PrintHub: {instance.title}. {instance.message}'
     transaction.on_commit(lambda: threading.Thread(target=_deliver, args=(instance.user_id, text), daemon=True).start())
 

@@ -1201,7 +1201,10 @@ class TelegramTests(BaseCase):
     def test_unlinked_person_gets_no_data(self):
         out = self.say(910, '/queue')
         self.assertIn('Link your PrintHub account', out[-1]['text'])
-        self.assertEqual(self.say(910, '12345'), [])          # plain text from a stranger is ignored
+        out = self.say(910, '12345')                          # plain text from a stranger only brings the join button, never data
+        self.assertEqual(len(out), 1)
+        self.assertIn('request_contact', json.dumps(out[0]))
+        self.assertNotIn('Order', out[0]['text'])
 
     def test_queue_find_and_order_by_typing(self):
         self.link(self.admin, 911)
@@ -1292,3 +1295,169 @@ class TelegramTests(BaseCase):
             r2 = self.client.get('/api/v1/telegram/tick/', HTTP_X_WORKER_KEY='k-123')
             self.assertEqual((r2.json()['late'], r2.json()['digest']), (0, False))
             self.assertEqual(self.texts(), [])
+
+    # ---------------------------------------------------------------- joining, ordering and files in the bot
+
+    def press(self, tg_id, data, message_id=7):
+        self.sent.clear()
+        return self.post_update({'callback_query': {'id': 'x', 'from': {'id': tg_id}, 'data': data, 'message': {'message_id': message_id, 'chat': {'id': tg_id}}}})
+
+    def share_phone(self, tg_id, phone, own=True):
+        self.sent.clear()
+        self.post_update({'message': {'chat': {'id': tg_id, 'type': 'private'}, 'from': {'id': tg_id, 'username': 'p'},
+                                      'contact': {'phone_number': phone, 'user_id': tg_id if own else 1}}})
+        return self.texts()
+
+    def test_client_and_agent_join_with_their_phone_and_admins_hear_about_agents(self):
+        from api.models import TelegramLink
+        self.link(self.admin, 920)
+        self.client_user.phone_number = '0771234567'
+        self.client_user.save()
+        self.agent.phone_number = '0752111222'
+        self.agent.save()
+        self.share_phone(921, '+256771234567', own=False)
+        self.assertEqual(TelegramLink.objects.filter(user=self.client_user).count(), 0)       # someone else's contact is refused
+        self.share_phone(921, '+256771234567')
+        self.assertEqual(TelegramLink.objects.get(user=self.client_user).chat_id, 921)
+        out = self.share_phone(922, '256752111222')
+        self.assertTrue(TelegramLink.objects.filter(user=self.agent).exists())
+        admin_msgs = [p for p in out if p['chat_id'] == 920]
+        self.assertTrue(admin_msgs and 'u:unlink' in json.dumps(admin_msgs[-1]))
+        self.press(920, f'u:unlink:{self.agent.id}')
+        self.assertFalse(TelegramLink.objects.filter(user=self.agent).exists())
+        self.assertIn('could not find', self.share_phone(923, '+256700000000')[-1]['text'])
+
+    def test_stranger_is_asked_to_join_and_cannot_use_staff_commands(self):
+        out = self.say(930, '/start')
+        self.assertIn('request_contact', json.dumps(out[-1]))
+        self.link(self.client_user, 931)
+        self.assertEqual(self.say(931, '/queue'), [])
+        self.assertIn('/orders', self.say(931, '/menu')[-1]['text'])
+
+    def test_client_orders_by_sending_a_file_and_pays_from_wallet(self):
+        from unittest import mock
+        from api import wallet
+        from orders.models import Order
+        self.client_user.phone_number = '0771234567'
+        self.client_user.save()
+        self.link(self.client_user, 940)
+        wallet.credit(self.client_user, 50000, 'topup', 't', 'test')
+        with mock.patch('api.telegram.download', return_value=b'%PDF-1.4\n%%EOF\n'):
+            self.sent.clear()
+            self.post_update({'message': {'chat': {'id': 940, 'type': 'private'}, 'from': {'id': 940},
+                                          'document': {'file_id': 'F1', 'file_name': 'notes.pdf', 'file_size': 2000}}})
+            panel = self.texts()[-1]
+            self.assertIn('notes.pdf', panel['text'])
+            self.press(940, f'c:st:{self.station.id}')
+            self.press(940, 'c:col:1')
+            self.assertIn('Colour', self.texts('editMessageText')[-1]['text'])
+            self.press(940, 'c:cp:2')
+            self.press(940, 'c:go:0')
+        o = Order.objects.filter(client=self.client_user).order_by('-id').first()
+        self.assertIsNotNone(o, self.texts('answerCallbackQuery'))
+        self.assertEqual((o.copies, o.is_color, o.station_id, o.status), (2, True, self.station.id, 'pending'))
+        self.assertIn(f'c:wallet:{o.id}', json.dumps(self.texts()[-1]))
+        self.press(940, f'c:wallet:{o.id}')
+        o.refresh_from_db()
+        self.assertEqual(o.status, 'paid')
+        self.assertTrue(any('Payment received' in p['text'] for p in self.texts() if p['chat_id'] == 940))
+
+    def test_oversize_or_wrong_file_is_refused(self):
+        self.link(self.client_user, 941)
+        self.sent.clear()
+        self.post_update({'message': {'chat': {'id': 941, 'type': 'private'}, 'from': {'id': 941}, 'document': {'file_id': 'F', 'file_name': 'big.pdf', 'file_size': 50 * 1024 * 1024}}})
+        self.assertIn('over 10 MB', self.texts()[-1]['text'])
+        self.post_update({'message': {'chat': {'id': 941, 'type': 'private'}, 'from': {'id': 941}, 'document': {'file_id': 'F', 'file_name': 'virus.exe', 'file_size': 100}}})
+        self.assertIn('PDF, Word', self.texts()[-1]['text'])
+
+    def test_agent_downloads_documents_for_their_own_station_only(self):
+        from unittest import mock
+        from stations.models import Station
+        self.link(self.agent, 950)
+        other = Station.objects.create(name='Far desk')
+        mine = self.make_order(status='paid', station=self.agent.station)
+        theirs = self.make_order(status='paid', station=other)
+        with mock.patch('api.telegram.send_document', return_value={'ok': True}) as sd:
+            self.press(950, f'd:file:{mine.id}')
+            self.assertEqual(sd.call_count, 1)
+            self.assertEqual(sd.call_args[0][0], 950)
+            self.press(950, f'd:file:{theirs.id}')
+            self.assertEqual(sd.call_count, 1)
+            self.say(950, f'/file {mine.id}')
+            self.assertEqual(sd.call_count, 2)
+
+    def test_agent_runs_status_commands_for_own_station(self):
+        from stations.models import Station
+        self.link(self.agent, 951)
+        mine = self.make_order(status='paid', station=self.agent.station)
+        theirs = self.make_order(status='paid', station=Station.objects.create(name='Far desk'))
+        self.say(951, f'/printing {mine.id}')
+        mine.refresh_from_db()
+        self.assertEqual(mine.status, 'printing')
+        self.assertIn('No order', self.say(951, f'/ready {theirs.id}')[-1]['text'])
+        theirs.refresh_from_db()
+        self.assertEqual(theirs.status, 'paid')
+
+    def test_client_is_told_when_order_is_ready(self):
+        self.link(self.client_user, 960)
+        o = self.make_order()
+        o.status = 'ready'
+        o.save()
+        mine = [p for p in self.texts() if p['chat_id'] == 960]
+        self.assertTrue(mine and 'is ready' in mine[-1]['text'] and 'Pickup code' in mine[-1]['text'])
+
+    # ---------------------------------------------------------------- one-tap join and Telegram notifications
+
+    def test_any_user_gets_a_join_link_and_start_connects_them(self):
+        from api.models import TelegramLink
+        self.as_user(self.client_user)
+        st = self.client.get('/api/v1/telegram/status/').json()
+        self.assertEqual((st['configured'], st['linked'], st['staff']), (True, False, False))
+        r = self.client.post('/api/v1/telegram/link-code/', {}, format='json')
+        self.assertEqual(r.status_code, 200, r.content)
+        code = r.json()['code']
+        self.assertEqual(r.json()['url'], f'https://t.me/printhub_bot?start={code}')
+        self.client.credentials()
+        out = self.say(970, f'/start {code}')
+        self.assertEqual(TelegramLink.objects.get(user=self.client_user).chat_id, 970)
+        self.assertTrue(any('connected' in p['text'] for p in out))
+        self.assertTrue(any('/orders' in p['text'] for p in out))
+        self.as_user(self.client_user)
+        self.assertTrue(self.client.get('/api/v1/telegram/status/').json()['linked'])
+        self.client.post('/api/v1/telegram/unlink/', {}, format='json')
+        self.assertFalse(TelegramLink.objects.filter(user=self.client_user).exists())
+
+    def test_notifications_are_copied_to_telegram_unless_muted(self):
+        from notifications.models import Notification
+        self.link(self.client_user, 971)
+        self.sent.clear()
+        Notification.create_notification(user=self.client_user, notification_type='order_status', title='Order Printing', message='Order #5 is being printed.', link='/orders/5')
+        mine = [p for p in self.texts() if p['chat_id'] == 971]
+        self.assertTrue(mine and 'Order Printing' in mine[-1]['text'])
+        self.say(971, '/mute')
+        self.sent.clear()
+        Notification.create_notification(user=self.client_user, notification_type='order_status', title='Order Delayed', message='x')
+        self.assertEqual([p for p in self.texts() if p['chat_id'] == 971], [])
+
+    def test_ready_notice_is_not_sent_twice(self):
+        from notifications.models import Notification
+        self.link(self.client_user, 972)
+        self.sent.clear()
+        Notification.create_notification(user=self.client_user, notification_type='order_ready', title='Order Ready for Pickup', message='x')
+        Notification.create_notification(user=self.client_user, notification_type='order_status', title='Order Ready for Pickup', message='x')
+        self.assertEqual([p for p in self.texts() if p['chat_id'] == 972], [])
+
+    def test_whatsapp_steps_aside_for_people_on_telegram(self):
+        from unittest import mock
+        from api.models import WhatsAppOptIn
+        from notifications.models import Notification
+        WhatsAppOptIn.objects.create(user=self.client_user, enabled=True)
+        with mock.patch('api.whatsapp.configured', return_value=True), \
+                mock.patch('api.whatsapp.transaction.on_commit', side_effect=lambda f: f()), \
+                mock.patch('api.whatsapp.threading') as th_mod:
+            th = th_mod.Thread
+            Notification.create_notification(user=self.client_user, notification_type='order_status', title='A', message='b')
+            self.assertEqual(th.call_count, 1)                   # not on Telegram yet: WhatsApp is used
+            self.link(self.client_user, 973)
+            Notification.create_notification(user=self.client_user, notification_type='order_status', title='C', message='d')
+            self.assertEqual(th.call_count, 1)                   # on Telegram now: WhatsApp stays quiet

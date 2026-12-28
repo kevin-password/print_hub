@@ -60,9 +60,11 @@ def bot_username():
     return _bot['name']
 
 
-def send(chat_id, text, buttons=None):
+def send(chat_id, text, buttons=None, markup=None):
     payload = {'chat_id': chat_id, 'text': text[:3800], 'parse_mode': 'HTML', 'disable_web_page_preview': True}
-    if buttons:
+    if markup:
+        payload['reply_markup'] = markup
+    elif buttons:
         payload['reply_markup'] = {'inline_keyboard': buttons}
     r = call('sendMessage', payload)
     if not r.get('ok') and r.get('error_code') in (403, 400) and 'chat not found' in str(r.get('description', '')).lower():
@@ -70,6 +72,47 @@ def send(chat_id, text, buttons=None):
     elif not r.get('ok') and r.get('error_code') == 403:      # the person blocked the bot
         _forget_chat(chat_id)
     return r
+
+
+def edit(chat_id, message_id, text, buttons=None):
+    return call('editMessageText', {'chat_id': chat_id, 'message_id': message_id, 'text': text[:3800], 'parse_mode': 'HTML',
+                                    'disable_web_page_preview': True, 'reply_markup': {'inline_keyboard': buttons or []}})
+
+
+def download(file_id, limit=10 * 1024 * 1024):
+    """Fetches a file a person sent to the bot. Returns bytes, or None if it is missing or too big."""
+    r = call('getFile', {'file_id': file_id})
+    path = (r.get('result') or {}).get('file_path') if r.get('ok') else None
+    if not path:
+        return None
+    try:
+        with urllib.request.urlopen(f'https://api.telegram.org/file/bot{token()}/{path}', timeout=30) as resp:
+            data = resp.read(limit + 1)
+        return data if len(data) <= limit else None
+    except Exception as exc:
+        logger.warning('Telegram download failed: %s', exc)
+        return None
+
+
+def send_document(chat_id, filename, data, caption=''):
+    """Uploads a file into a chat (multipart). Returns Telegram's reply."""
+    if not configured():
+        return {'ok': False, 'description': 'not configured'}
+    boundary = secrets.token_hex(16)
+    safe = ''.join(ch for ch in filename if ch.isalnum() or ch in '._- ')[:100] or 'file'
+    parts = []
+    for k, v in (('chat_id', str(chat_id)), ('caption', caption[:900]), ('parse_mode', 'HTML')):
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
+    parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="document"; filename="{safe}"\r\nContent-Type: application/octet-stream\r\n\r\n'.encode())
+    body = b''.join(parts) + data + f'\r\n--{boundary}--\r\n'.encode()
+    try:
+        req = urllib.request.Request(f'https://api.telegram.org/bot{token()}/sendDocument', data=body, method='POST',
+                                     headers={'Content-Type': f'multipart/form-data; boundary={boundary}'})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.loads(r.read() or b'{}')
+    except Exception as exc:
+        logger.warning('Telegram sendDocument failed: %s', exc)
+        return {'ok': False, 'description': str(exc)}
 
 
 def _forget_chat(chat_id):
@@ -128,7 +171,7 @@ def announce_order_paid(order_id):
             f'{o.copies} × {o.page_count} pages · {"Colour" if o.is_color else "Black &amp; white"}'
             f'{" · 2-sided" if o.is_double_sided else ""}{" · Spiral binding" if o.binding == "spiral" else ""} · {escape(o.paper_size)}\n'
             f'{escape(where)}\nTotal {_money(o.total_price)}')
-    _fan_out(_chats_for('station', o.station_id), text, [[{'text': '▶️ Start printing', 'callback_data': f'o:printing:{o.id}'}]])
+    _fan_out(_chats_for('station', o.station_id), text, [[{'text': '▶️ Start printing', 'callback_data': f'o:printing:{o.id}'}], [{'text': '📄 Get the file', 'callback_data': f'd:file:{o.id}'}]])
 
 
 def announce_payment_pending(payment_id):
@@ -161,12 +204,55 @@ def _remember_status(sender, instance, **kwargs):
 
 
 def _order_saved(sender, instance, created, **kwargs):
-    if not configured() or instance.status != 'paid' or getattr(instance, '_tg_alerted', False):
+    if not configured():
         return
-    if getattr(instance, '_tg_first_old', None) == 'paid':
+    old = getattr(instance, '_tg_first_old', None)
+    flag = f'_tg_sent_{instance.status}'
+    if instance.status == old or getattr(instance, flag, False):
         return
-    instance._tg_alerted = True
-    _background(announce_order_paid, instance.pk)
+    setattr(instance, flag, True)
+    if instance.status == 'paid':
+        _background(announce_order_paid, instance.pk)
+    if instance.status in ('paid', 'ready'):
+        _background(tell_client, instance.pk, instance.status)
+
+
+def tell_client(order_id, status):
+    """Lets a client who joined the bot know their payment arrived or their order is ready."""
+    from api.utils import pickup_code
+    from orders.models import Order
+    from .models import TelegramLink
+    o = Order.objects.select_related('client', 'station').filter(pk=order_id).first()
+    link = TelegramLink.objects.filter(user=o.client, muted=False).first() if o else None
+    if not o or not link or o.status != status:
+        return
+    if status == 'paid':
+        send(link.chat_id, f'✅ Payment received for order <b>#{o.id}</b>. I will message you when it is ready.')
+    else:
+        where = f' at {escape(o.station.name)}' if o.station else ''
+        send(link.chat_id, f'📦 Order <b>#{o.id}</b> is ready{where}.\nPickup code: <code>{pickup_code(o)}</code>')
+
+
+def _notification_saved(sender, instance, created, **kwargs):
+    """Every in-app notification is copied to the person's Telegram, if they joined. Ready and paid notices have richer messages of their own."""
+    if created and configured() and instance.notification_type not in ('order_ready', 'payment_approved') \
+            and not instance.title.lower().startswith('order ready'):
+        _background(mirror_notification, instance.pk)
+
+
+def mirror_notification(notification_id):
+    from django.conf import settings
+    from notifications.models import Notification
+    from .models import TelegramLink
+    n = Notification.objects.filter(pk=notification_id).first()
+    link = TelegramLink.objects.filter(user_id=n.user_id, muted=False).first() if n else None
+    if not link:
+        return
+    base = str(getattr(settings, 'SITE_URL', '')).rstrip('/')
+    buttons = None
+    if n.link and base.startswith('https://'):
+        buttons = [[{'text': 'Open in PrintHub', 'url': base + (n.link if n.link.startswith('/') else '/' + n.link)}]]
+    send(link.chat_id, f'🔔 <b>{escape(n.title)}</b>\n{escape(n.message)}', buttons)
 
 
 def _payment_saved(sender, instance, created, **kwargs):
@@ -187,6 +273,8 @@ def connect():
     post_save.connect(_order_saved, sender=Order, dispatch_uid='api_tg_order_post')
     post_save.connect(_payment_saved, sender=Payment, dispatch_uid='api_tg_payment_post')
     post_save.connect(_issue_saved, sender=OrderIssue, dispatch_uid='api_tg_issue_post')
+    from notifications.models import Notification
+    post_save.connect(_notification_saved, sender=Notification, dispatch_uid='api_tg_notification_post')
 
 
 # ------------------------------------------------------------------ linking codes

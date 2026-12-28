@@ -4,6 +4,7 @@ import { Empty, ErrorBox, LinkButton, OrderTicket, PageHead, Skeleton, Stat } fr
 import { useFetch, useTitle } from '../lib/hooks';
 import { displayName, ugx } from '../lib/format';
 import { useAuth } from '../lib/store';
+import TelegramCard from '../components/TelegramCard';
 
 export default function Dashboard() {
   useTitle('Dashboard');
@@ -18,6 +19,7 @@ export default function Dashboard() {
       <PageHead title={`${t('hello')}, ${displayName(user)}`} sub={t('dash.sub')}>
         <LinkButton to="/upload" variant="primary">{t('dash.new')}</LinkButton>
       </PageHead>
+      <TelegramCard compact />
 
       <div className="grid cols-4">
         <Stat value={s.total_orders} label={t('dash.placed')} tone="cyan" />

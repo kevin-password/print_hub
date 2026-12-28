@@ -8,6 +8,7 @@ from . import views_care as cares
 from . import views_errors as errs
 from . import views_mobile as mobile
 from . import views_telegram as telegram_views
+from . import views_momo
 from . import views_more as more
 from . import views_drop as drop
 from . import (views_auth as auth, views_finance as fin, views_misc as misc, views_orders as orders,
@@ -130,6 +131,9 @@ urlpatterns = [
     path('telegram/setup/', telegram_views.setup),
     path('telegram/webhook/', telegram_views.webhook),
     path('telegram/tick/', telegram_views.tick),
+    path('momo/config/', views_momo.config),
+    path('momo/<str:ref>/', views_momo.status),
+    path('orders/<int:order_id>/pay-momo/', views_momo.pay),
     path('auth/delete-account/', mobile.delete_account),
     path('staff/client-errors/', errs.listing),
     path('staff/client-errors/<int:err_id>/', errs.action),

@@ -361,3 +361,23 @@ class TelegramNote(models.Model):
     """Remembers an automatic Telegram message already sent (a late-order warning, the daily summary), so it never repeats."""
     key = models.CharField(max_length=80, unique=True)
     created_at = models.DateTimeField(auto_now_add=True)
+
+
+class TelegramDraft(models.Model):
+    """A client's half-finished order in the bot: the file they sent and the options chosen so far."""
+    chat_id = models.BigIntegerField(unique=True)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='+')
+    data = models.JSONField(default=dict)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class MomoRequest(models.Model):
+    """One "approve this payment" prompt sent to a customer's MTN phone."""
+    ref = models.CharField(max_length=36, unique=True)
+    order = models.ForeignKey('orders.Order', on_delete=models.CASCADE, related_name='+')
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='+')
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    phone = models.CharField(max_length=20)
+    status = models.CharField(max_length=12, default='pending', db_index=True)      # pending, successful, failed
+    reason = models.CharField(max_length=120, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)

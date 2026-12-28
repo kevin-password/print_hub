@@ -7,7 +7,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
 from . import telegram as tg
-from . import tg_bot
+from . import tg_bot, tg_client
 from .models import TelegramChat, TelegramLink
 from .permissions import IsAdminRole, IsStaffMember, is_admin, is_agent
 
@@ -21,11 +21,12 @@ def _bad(msg, code=400):
 # ---------------------------------------------------------------- endpoints for the website
 
 @api_view(['GET'])
-@permission_classes([IsStaffMember])
+@permission_classes([IsAuthenticated])
 def status(request):
     link = TelegramLink.objects.filter(user=request.user).first()
     body = {'configured': tg.configured(), 'bot': tg.bot_username() if tg.configured() else '',
-            'linked': bool(link), 'username': link.tg_username if link else '', 'is_admin': is_admin(request.user)}
+            'linked': bool(link), 'username': link.tg_username if link else '', 'is_admin': is_admin(request.user),
+            'staff': is_admin(request.user) or is_agent(request.user), 'muted': bool(link and link.muted)}
     if is_admin(request.user):
         from stations.models import Station
         groups = {c.station_id: c for c in TelegramChat.objects.filter(kind='station')}
@@ -36,7 +37,7 @@ def status(request):
 
 
 @api_view(['POST'])
-@permission_classes([IsStaffMember])
+@permission_classes([IsAuthenticated])
 def link_code(request):
     if not tg.configured():
         return _bad('Telegram is not set up on the server yet.', 409)
@@ -45,14 +46,14 @@ def link_code(request):
 
 
 @api_view(['POST'])
-@permission_classes([IsStaffMember])
+@permission_classes([IsAuthenticated])
 def unlink(request):
     TelegramLink.objects.filter(user=request.user).delete()
     return Response({'detail': 'Telegram alerts switched off for you.'})
 
 
 @api_view(['POST'])
-@permission_classes([IsStaffMember])
+@permission_classes([IsAuthenticated])
 def test_message(request):
     link = TelegramLink.objects.filter(user=request.user).first()
     if not link:
@@ -119,7 +120,7 @@ def webhook(request):
         elif u.get('message'):
             _message(u['message'])
     except Exception as exc:                 # never let one bad update make Telegram retry forever
-        tg.logger.warning('Telegram update failed: %s', exc)
+        tg.logger.warning('Telegram update failed: %s', exc, exc_info=True)
     return Response({'ok': True})
 
 
@@ -133,12 +134,27 @@ def _message(m):
     chat_id = chat.get('id')
     sender = m.get('from') or {}
     text = (m.get('text') or '').strip()
-    if not text or chat_id is None:
+    if chat_id is None:
         return
     private = chat.get('type') == 'private'
+    if m.get('contact'):
+        return tg_client.handle_contact(chat_id, sender, m['contact'], private)
+    if m.get('document') or m.get('photo'):
+        user = _staff_for(sender.get('id')) if private else None
+        if not user:
+            return join_or_ignore(chat_id, private)
+        if tg_bot.is_staff(user):
+            return tg.send(chat_id, 'Files are for clients ordering prints. To get a customer’s document, use /file 123 or the 📄 button on an order.')
+        return tg_client.handle_file(chat_id, user, m)
+    if not text:
+        return
     if not text.startswith('/'):
         user = _staff_for(sender.get('id')) if private else None     # plain text: an order number or a search, in private chats only
-        res = tg_bot.free_text(user, text) if user else None
+        if not user:
+            return join_or_ignore(chat_id, private)
+        if tg_client.handle_text(chat_id, user, text):
+            return
+        res = tg_bot.free_text(user, text) if tg_bot.is_staff(user) else tg_client.cmd_menu(user)
         return tg.send(chat_id, *res) if res else None
     parts = text.split()
     cmd = parts[0].split('@')[0].lower()
@@ -151,12 +167,15 @@ def _message(m):
         if not user or not private:
             return tg.send(chat_id, 'That link code is not valid or has expired. Make a new one in PrintHub.')
         TelegramLink.objects.update_or_create(user=user, defaults={'chat_id': chat_id, 'tg_user_id': sender.get('id') or 0, 'tg_username': sender.get('username', '')})
-        return tg.send(chat_id, f'✅ Linked to <b>{user.username}</b>. New order and payment alerts will arrive here.')
+        if tg_bot.is_staff(user):
+            return tg.send(chat_id, f'✅ Linked to <b>{user.username}</b>. New order and payment alerts will arrive here.\nSend /menu to see what I can do.')
+        tg.send(chat_id, f'✅ You are connected, <b>{user.username}</b>! Your order updates will arrive here.')
+        return tg.send(chat_id, *tg_client.cmd_menu(user))
     if cmd == '/start':
         user = _staff_for(sender.get('id'))
         if user:
-            return tg.send(chat_id, *tg_bot.cmd_menu(user))
-        return tg.send(chat_id, 'Hello! This is the PrintHub staff bot. Open PrintHub, go to Profile, and press <b>Link Telegram</b> to connect your account.')
+            return tg.send(chat_id, *(tg_bot.cmd_menu(user) if tg_bot.is_staff(user) else tg_client.cmd_menu(user)))
+        return join_or_ignore(chat_id, private)
     if cmd == '/link':
         user = _staff_for(sender.get('id'))
         if not user or not is_admin(user):
@@ -175,12 +194,22 @@ def _message(m):
     user = _staff_for(sender.get('id'))
     if cmd == '/help' and not user:
         return tg.send(chat_id, '/whoami shows who you are on PrintHub.\n/link CODE links this group (admins only).')
-    if cmd[1:] in tg_bot.COMMANDS:
+    if user and not tg_bot.is_staff(user):
+        res = tg_client.run(user, cmd[1:], full_arg)
+        return tg.send(chat_id, *res) if res else None
+    if cmd[1:] in tg_bot.COMMANDS or cmd == '/file':
         if not user:
             return tg.send(chat_id, 'Link your PrintHub account first: Profile, then Link Telegram.')
         res = tg_bot.run(user, cmd[1:], full_arg)
+        if res and res[0] is None:                         # /file 123: send the document itself
+            note = tg_bot.send_order_file(user, int(res[1]), chat_id)
+            return tg.send(chat_id, note) if note else None
         if res:
             return tg.send(chat_id, *res)
+
+
+def join_or_ignore(chat_id, private):
+    return tg_client.join_prompt(chat_id) if private else None
 
 
 def _callback(cb):
@@ -239,7 +268,9 @@ def _callback(cb):
                 return answer('That button is not valid.')
         if chat_id and msg.get('message_id'):
             tg.call('editMessageReplyMarkup', {'chat_id': chat_id, 'message_id': msg['message_id'], 'reply_markup': {'inline_keyboard': []}})
-    elif kind in ('m', 'v', 't'):
+    elif kind == 'c':
+        note = tg_client.callback(user, action, obj, chat_id, msg.get('message_id'))
+    elif kind in ('m', 'v', 't', 'd', 'u'):
         note = tg_bot.callback(user, kind, action, obj, chat_id)
         if kind == 't' and note and chat_id and msg.get('message_id'):
             tg.call('editMessageReplyMarkup', {'chat_id': chat_id, 'message_id': msg['message_id'], 'reply_markup': {'inline_keyboard': []}})

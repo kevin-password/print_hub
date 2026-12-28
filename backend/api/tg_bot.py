@@ -24,13 +24,18 @@ ICON = {'pending': '🕓', 'paid': '💵', 'printing': '🖨️', 'in_transit': 
 COMMANDS_STAFF = [
     ('menu', 'Open the main menu'), ('queue', 'Orders waiting to print or collect'), ('today', 'Today at a glance'),
     ('week', 'Last 7 days'), ('find', 'Find an order or client: /find 0771234567'), ('order', 'Show one order: /order 123'),
-    ('issues', 'Open problem reports'), ('overdue', 'Orders running late'), ('mute', 'Pause my alerts'),
+    ('issues', 'Open problem reports'), ('overdue', 'Orders running late'), ('file', 'Get the document: /file 123'), ('printing', 'Start an order: /printing 123'),
+    ('ready', 'Mark ready: /ready 123'), ('collected', 'Mark collected: /collected 123'), ('mute', 'Pause my alerts'),
     ('unmute', 'Turn my alerts back on'), ('whoami', 'Who am I on PrintHub'), ('help', 'List commands'),
 ]
 COMMANDS_ADMIN = [
     ('pending', 'Payments and top-ups to approve'), ('stats', 'Business numbers'), ('status', 'Is everything running?'),
     ('wallet', 'A client wallet: /wallet username'), ('cares', 'PrintHub Cares fund'),
 ]
+
+
+def is_staff(user):
+    return is_admin(user) or is_agent(user)
 
 
 def money(n):
@@ -70,6 +75,7 @@ def _order_buttons(orders, extra_view=True):
         row = [b for b in (_next_button(o),) if b]
         if extra_view:
             row.append({'text': f'🔍 #{o.id}', 'callback_data': f'v:o:{o.id}'})
+            row.append({'text': '📄', 'callback_data': f'd:file:{o.id}'})
         if row:
             rows.append(row)
     return rows
@@ -121,7 +127,8 @@ def cmd_order(user, arg=''):
             + (f' · {escape(o.client.phone_number)}' if o.client.phone_number else '')
             + f'\nPlaced {timezone.localtime(o.created_at):%d %b %H:%M}')
     b = _next_button(o)
-    return text, ([[b]] if b else None)
+    rows = ([[b]] if b else []) + [[{'text': '📄 Get the file', 'callback_data': f'd:file:{o.id}'}]]
+    return text, rows
 
 
 def _client_orders_text(user, clients):
@@ -325,7 +332,46 @@ def cmd_unmute(user, arg=''):
     return '🔔 Alerts are back on.', None
 
 
-COMMANDS = {'menu': cmd_menu, 'help': cmd_help, 'queue': cmd_queue, 'order': cmd_order, 'find': cmd_find, 'today': cmd_today,
+def send_order_file(user, order_id, chat_id):
+    """Sends the customer's document into the chat. Agents only get their own station's files."""
+    import os
+    o = _orders(user).filter(pk=order_id).first()
+    if not o or not o.file:
+        return 'Order or file not found.'
+    try:
+        with o.file.open('rb') as fh:
+            data = fh.read(45 * 1024 * 1024 + 1)
+    except Exception:
+        return 'That file is temporarily unavailable.'
+    if len(data) > 45 * 1024 * 1024:
+        return 'That file is too big for Telegram. Download it from the website.'
+    r = tg.send_document(chat_id, os.path.basename(o.file.name or f'order_{o.id}'), data,
+                         f'📄 Order #{o.id} · {escape(o.client.username)} · {o.copies} × {o.page_count} pages')
+    return '' if r.get('ok') else 'Telegram would not accept the file.'
+
+
+def _set_status(status):
+    def fn(user, arg=''):
+        from orders.utils import apply_order_status_change
+        arg = (arg or '').lstrip('#').strip()
+        if not arg.isdigit():
+            return f'Say which order, for example <code>/{status} 123</code>.', None
+        o = _orders(user).filter(pk=int(arg)).first()
+        if not o:
+            return f'No order #{arg} found{"" if is_admin(user) else " at your station"}.', None
+        changed = apply_order_status_change(o, status, user)
+        return (f'Order #{o.id}: {o.get_status_display()}' if changed else f'Order #{o.id} is already {o.get_status_display()}.'), None
+    return fn
+
+
+def cmd_file(user, arg=''):
+    arg = (arg or '').lstrip('#').strip()
+    if not arg.isdigit():
+        return 'Say which order, for example <code>/file 123</code>.', None
+    return None, arg
+
+
+COMMANDS = {'printing': _set_status('printing'), 'ready': _set_status('ready'), 'collected': _set_status('collected'),'menu': cmd_menu, 'help': cmd_help, 'queue': cmd_queue, 'order': cmd_order, 'find': cmd_find, 'today': cmd_today,
             'week': cmd_week, 'overdue': cmd_overdue, 'issues': cmd_issues, 'pending': cmd_pending, 'stats': cmd_stats,
             'status': cmd_status, 'wallet': cmd_wallet, 'cares': cmd_cares, 'mute': cmd_mute, 'unmute': cmd_unmute}
 
@@ -333,11 +379,11 @@ COMMANDS = {'menu': cmd_menu, 'help': cmd_help, 'queue': cmd_queue, 'order': cmd
 def run(user, cmd, arg=''):
     """Returns (text, buttons) for a command, or None if it is not one of ours."""
     fn = COMMANDS.get(cmd)
-    if not fn:
+    if not fn and cmd != 'file':
         return None
     if not (is_admin(user) or is_agent(user)):
         return 'This bot is for PrintHub staff.', None
-    return fn(user, arg)
+    return fn(user, arg) if fn else cmd_file(user, arg)
 
 
 def free_text(user, text):
@@ -368,6 +414,16 @@ def callback(user, kind, action, obj, chat_id):
     if kind == 'v':
         tg.send(chat_id, *cmd_order(user, str(obj)))
         return ''
+    if kind == 'd':
+        if not (is_admin(user) or is_agent(user)):
+            return 'Only staff can do this.'
+        return send_order_file(user, obj, chat_id)
+    if kind == 'u':
+        if not is_admin(user):
+            return 'Only admins can do this.'
+        from .models import TelegramLink
+        TelegramLink.objects.filter(user_id=obj).delete()
+        return 'Removed. They can join again with their phone.'
     if kind == 't':
         if not is_admin(user):
             return 'Only admins can approve top-ups.'
@@ -414,7 +470,8 @@ def tick():
     from payments.models import Payment
     from .models import TelegramNote
     cache.set('tg_tick', timezone.now().timestamp(), 3600)
-    result = {'late': 0, 'stale': 0, 'digest': False}
+    from . import momo
+    result = {'late': 0, 'stale': 0, 'digest': False, 'momo': momo.settle_pending()}
     if not tg.configured():
         return result
     TelegramNote.objects.filter(created_at__lt=timezone.now() - timedelta(days=14)).delete()

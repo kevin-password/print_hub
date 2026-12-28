@@ -117,7 +117,7 @@ export default function Profile() {
           </form>
           <section className="panel stack"><h2>Alerts</h2><p className="muted">Get a phone alert when your order is ready, even with the site closed.</p><PushToggle /></section>
           <section className="panel stack"><h2>Announcement emails</h2><p className="muted">News from PrintHub, like new stations or opening times. Order and payment emails always arrive.</p><EmailToggle /></section>
-          {(user.role === 'admin' || user.role === 'agent' || user.is_admin || user.is_agent) && <TelegramCard />}
+          <TelegramCard />
           <section className="panel stack"><h2>WhatsApp updates</h2><p className="muted">Get order updates on WhatsApp: payment approved, ready to collect, delays.</p><WhatsAppToggle /></section>
         </div>
       </div>

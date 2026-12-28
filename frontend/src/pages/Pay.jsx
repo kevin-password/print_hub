@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Button, Check, ErrorBox, Field, Loading, PageHead, Segmented } from '../components/ui';
 import { api } from '../lib/api';
@@ -7,6 +7,43 @@ import { useFetch, useTitle } from '../lib/hooks';
 import { useToast } from '../lib/store';
 import { useT } from '../lib/i18n';
 import { TopUpForm } from './Wallet';
+
+// Sends a payment prompt to the customer's MTN phone and waits for the answer. Hidden until the server has MTN keys.
+function MomoPrompt({ id, total, defaultPhone, onPaid }) {
+  const cfg = useFetch('/momo/config/');
+  const toast = useToast();
+  const [phone, setPhone] = useState(defaultPhone || '');
+  const [state, setState] = useState('idle');
+  const [note, setNote] = useState('');
+  const timer = useRef(null);
+  useEffect(() => { if (defaultPhone && !phone) setPhone(defaultPhone); }, [defaultPhone]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => clearTimeout(timer.current), []);
+  if (!cfg.data?.enabled) return null;
+  const poll = (ref, left) => {
+    timer.current = setTimeout(async () => {
+      try {
+        const r = await api.get(`/momo/${ref}/`);
+        if (r.status === 'successful') { toast.success(r.detail); onPaid(); return; }
+        if (r.status === 'failed') { setState('failed'); setNote(r.detail); return; }
+      } catch { /* keep waiting */ }
+      if (left > 0) poll(ref, left - 1); else { setState('failed'); setNote('We did not get your approval in time. If you approved, your order will update shortly.'); }
+    }, 4000);
+  };
+  const send = async () => {
+    setState('waiting'); setNote('');
+    try { const r = await api.post(`/orders/${id}/pay-momo/`, { phone }); setNote(r.detail); poll(r.ref, 45); }
+    catch (err) { setState('failed'); setNote(err.message); }
+  };
+  return (
+    <section className="panel stack" style={{ marginBottom: '1rem' }}>
+      <div><strong>Pay with an MTN prompt</strong> <span className="muted small">No copying. Your phone asks you to approve {ugx(total)}.</span></div>
+      {cfg.data.sandbox && <div className="alert info">Test mode: no real money moves.</div>}
+      <Field label="Your MTN number"><input value={phone} onChange={(e) => setPhone(e.target.value)} inputMode="tel" placeholder="0771234567" disabled={state === 'waiting'} /></Field>
+      <div><Button variant="primary" loading={state === 'waiting'} disabled={!phone.trim()} onClick={send}>{state === 'waiting' ? 'Waiting for your approval' : 'Send prompt to my phone'}</Button></div>
+      {note && <div className={`alert ${state === 'failed' ? 'error' : 'info'}`} role="status">{note}</div>}
+    </section>
+  );
+}
 
 export default function Pay() {
   const { id } = useParams();
@@ -86,6 +123,7 @@ export default function Pay() {
   return (
     <div className="wrap page">
       <PageHead title={`Pay for order ${o.id}`} sub={`${o.file_name}, ${ugx(o.total_price)}`} />
+      <MomoPrompt id={id} total={o.total_price} defaultPhone={phone} onPaid={() => nav(`/orders/${id}`, { replace: true })} />
       {wallet.data && (
         <section className="panel stack" style={{ marginBottom: '1rem' }}>
           <div className="row between"><div><strong>Wallet {ugx(bal)}</strong><div className="muted small">Order total {ugx(o.total_price)}</div></div>

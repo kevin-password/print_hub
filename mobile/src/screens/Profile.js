@@ -1,9 +1,26 @@
-import { useState } from 'react';
-import { Alert } from 'react-native';
+import { useEffect, useState } from 'react';
+import { Alert, AppState, Linking } from 'react-native';
 import { api } from '../api';
 import { useAuth, useToast } from '../store';
 import { Button, Card, Field, H2, P, Screen } from '../ui';
 import { C } from '../theme';
+
+function TelegramBox() {
+  const toast = useToast();
+  const [st, setSt] = useState(null);
+  const load = () => api.get('/telegram/status/').then(setSt).catch(() => {});
+  useEffect(() => { load(); const sub = AppState.addEventListener('change', (s) => { if (s === 'active') load(); }); return () => sub.remove(); }, []);
+  if (!st || !st.configured) return null;
+  const connect = async () => { try { const r = await api.post('/telegram/link-code/'); await Linking.openURL(r.url); } catch (e) { toast.error(e.message); } };
+  const off = async () => { try { await api.post('/telegram/unlink/'); load(); } catch (e) { toast.error(e.message); } };
+  return (
+    <Card style={{ gap: 10 }}><H2>Telegram updates</H2>
+      {st.linked
+        ? (<><P>Connected{st.username ? ` as @${st.username}` : ''}. Your order updates arrive on Telegram.</P><Button title="Disconnect" variant="ghost" onPress={off} /></>)
+        : (<><P muted>Get every order update on Telegram, with your pickup code. You can also send a file to the bot to order.</P><Button title="Connect Telegram" onPress={connect} /></>)}
+    </Card>
+  );
+}
 
 export default function Profile() {
   const { user, setUser, afterDelete } = useAuth();
@@ -20,6 +37,7 @@ export default function Profile() {
     { text: 'Delete', style: 'destructive', onPress: async () => { setBusy('del'); try { await api.post('/auth/delete-account/', { password: del }); await afterDelete(); } catch (e) { toast.error(e.message); } finally { setBusy(''); } } }]);
   return (
     <Screen>
+      <TelegramBox />
       <Card style={{ gap: 10 }}><H2>Your details</H2>
         <Field label="First name" value={f.first_name} onChangeText={set('first_name')} autoCapitalize="words" />
         <Field label="Last name" value={f.last_name} onChangeText={set('last_name')} autoCapitalize="words" />
