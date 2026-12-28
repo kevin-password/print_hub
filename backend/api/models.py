@@ -336,6 +336,7 @@ class TelegramLink(models.Model):
     chat_id = models.BigIntegerField()
     tg_user_id = models.BigIntegerField(db_index=True)
     tg_username = models.CharField(max_length=64, blank=True)
+    muted = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
 
@@ -354,3 +355,9 @@ class TelegramCode(models.Model):
     kind = models.CharField(max_length=10)                       # user, station, admin
     ref_id = models.PositiveIntegerField(null=True, blank=True)  # user id or station id
     expires_at = models.DateTimeField()
+
+
+class TelegramNote(models.Model):
+    """Remembers an automatic Telegram message already sent (a late-order warning, the daily summary), so it never repeats."""
+    key = models.CharField(max_length=80, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)

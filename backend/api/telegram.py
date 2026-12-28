@@ -96,12 +96,12 @@ def _chats_for(kind, station_id=None):
     ids = []
     if kind == 'admin':
         ids += list(TelegramChat.objects.filter(kind='admin').values_list('chat_id', flat=True))
-        ids += list(TelegramLink.objects.filter(Q(user__role='admin') | Q(user__is_superuser=True), user__is_active=True).values_list('chat_id', flat=True))
+        ids += list(TelegramLink.objects.filter(Q(user__role='admin') | Q(user__is_superuser=True), user__is_active=True, muted=False).values_list('chat_id', flat=True))
     else:
         groups = list(TelegramChat.objects.filter(kind='station', station_id=station_id).values_list('chat_id', flat=True))
         ids += groups
         if not groups:     # no group for this station: message its linked agents one by one
-            ids += list(TelegramLink.objects.filter(user__role='agent', user__station_id=station_id, user__is_active=True).values_list('chat_id', flat=True))
+            ids += list(TelegramLink.objects.filter(user__role='agent', user__station_id=station_id, user__is_active=True, muted=False).values_list('chat_id', flat=True))
         if not ids:        # nobody linked at all: the admins hear about it instead
             return _chats_for('admin')
     return list(dict.fromkeys(ids))

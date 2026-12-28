@@ -1190,3 +1190,105 @@ class TelegramTests(BaseCase):
         self.assertTrue(hook['secret_token'])
         self.as_user(self.client_user)
         self.assertEqual(self.client.post('/api/v1/telegram/setup/', {}, format='json').status_code, 403)
+
+    # ---------------------------------------------------------------- the advanced bot
+
+    def say(self, tg_id, text, private=True):
+        self.sent.clear()
+        self.post_update({'message': {'chat': {'id': tg_id, 'type': 'private' if private else 'group'}, 'from': {'id': tg_id}, 'text': text}})
+        return self.texts()
+
+    def test_unlinked_person_gets_no_data(self):
+        out = self.say(910, '/queue')
+        self.assertIn('Link your PrintHub account', out[-1]['text'])
+        self.assertEqual(self.say(910, '12345'), [])          # plain text from a stranger is ignored
+
+    def test_queue_find_and_order_by_typing(self):
+        self.link(self.admin, 911)
+        o = self.make_order(status='paid')
+        self.assertIn(f'#{o.id}', self.say(911, '/queue')[-1]['text'])
+        self.assertIn('Start', json.dumps(self.texts()[-1]))
+        self.assertIn(f'Order #{o.id}', self.say(911, str(o.id))[-1]['text'])
+        self.assertIn(self.client_user.username, self.say(911, f'/find {self.client_user.username}')[-1]['text'])
+
+    def test_agent_sees_only_their_station(self):
+        from stations.models import Station
+        self.link(self.agent, 912)
+        other = Station.objects.create(name='Other desk')
+        mine = self.make_order(status='paid', station=self.agent.station)
+        theirs = self.make_order(status='paid', station=other)
+        text = self.say(912, '/queue')[-1]['text']
+        self.assertIn(f'#{mine.id}', text)
+        self.assertNotIn(f'#{theirs.id}', text)
+        self.assertIn('No order', self.say(912, f'/order {theirs.id}')[-1]['text'])
+        self.assertIn('Only admins', self.say(912, '/pending')[-1]['text'])
+        self.assertIn('Only admins', self.say(912, '/stats')[-1]['text'])
+
+    def test_pending_shows_buttons_and_topup_can_be_approved(self):
+        from api import wallet
+        from api.models import TopUp
+        self.link(self.admin, 913)
+        t = TopUp.objects.create(user=self.client_user, amount=5000, payment_method='mtn', transaction_id='TX1')
+        self.say(913, '/pending')
+        self.assertIn(f't:approve:{t.id}', json.dumps(self.texts()[-1]))
+        before = wallet.balance(self.client_user)
+        self.post_update({'callback_query': {'id': 'c1', 'from': {'id': 913}, 'data': f't:approve:{t.id}', 'message': {'message_id': 1, 'chat': {'id': 913}}}})
+        t.refresh_from_db()
+        self.assertEqual(t.status, 'approved')
+        self.assertEqual(wallet.balance(self.client_user) - before, 5000)
+        self.post_update({'callback_query': {'id': 'c2', 'from': {'id': 913}, 'data': f't:approve:{t.id}', 'message': {'message_id': 1, 'chat': {'id': 913}}}})
+        self.assertEqual(wallet.balance(self.client_user) - before, 5000)         # pressing twice never pays twice
+
+    def test_agent_cannot_approve_a_topup(self):
+        from api.models import TopUp
+        self.link(self.agent, 914)
+        t = TopUp.objects.create(user=self.client_user, amount=5000, payment_method='mtn', transaction_id='TX2')
+        self.post_update({'callback_query': {'id': 'c3', 'from': {'id': 914}, 'data': f't:approve:{t.id}', 'message': {'message_id': 1, 'chat': {'id': 914}}}})
+        t.refresh_from_db()
+        self.assertEqual(t.status, 'pending')
+
+    def test_mute_stops_alerts_but_commands_still_work(self):
+        from api import telegram
+        self.link(self.admin, 915)
+        self.say(915, '/mute')
+        self.assertEqual(telegram._chats_for('admin'), [])
+        self.assertIn('/queue', self.say(915, '/help')[-1]['text'])
+        self.say(915, '/unmute')
+        self.assertEqual(telegram._chats_for('admin'), [915])
+
+    def test_stats_status_wallet_cares_for_admin(self):
+        self.link(self.admin, 916)
+        for c in ('/stats', '/status', '/today', '/week', '/cares', '/overdue', '/issues', '/menu', f'/wallet {self.client_user.username}'):
+            out = self.say(916, c)
+            self.assertTrue(out, c)
+        self.assertIn('Health', self.say(916, '/status')[-1]['text'])
+
+    def test_setup_registers_the_command_list(self):
+        self.as_user(self.admin)
+        self.client.post('/api/v1/telegram/setup/', {}, format='json')
+        cmds = self.texts('setMyCommands')[0]['commands']
+        self.assertIn('queue', [c['command'] for c in cmds])
+
+    def test_tick_needs_key_warns_about_late_orders_once_and_sends_one_summary(self):
+        import os
+        from datetime import timedelta
+        from unittest import mock
+        from django.utils import timezone
+        self.link(self.admin, 917)
+        o = self.make_order(status='paid')
+        type(o).objects.filter(pk=o.pk).update(paid_at=timezone.now() - timedelta(hours=5))
+        with mock.patch.dict(os.environ, {'WORKER_KEY': 'k-123', 'TELEGRAM_DIGEST_HOUR': '0'}):
+            self.client.credentials()
+            self.assertEqual(self.client.get('/api/v1/telegram/tick/').status_code, 401)
+            self.assertEqual(self.client.get('/api/v1/telegram/tick/', HTTP_X_WORKER_KEY='wrong').status_code, 401)
+            self.sent.clear()
+            r = self.client.get('/api/v1/telegram/tick/?k=k-123')
+            self.assertEqual(r.status_code, 200, r.content)
+            self.assertEqual(r.json()['late'], 1)
+            self.assertTrue(r.json()['digest'])
+            late = [p for p in self.texts() if 'is late' in p['text']]
+            self.assertEqual(len(late), 1)
+            self.sent.clear()
+            r2 = self.client.get('/api/v1/telegram/tick/', HTTP_X_WORKER_KEY='k-123')
+            self.assertEqual((r2.json()['late'], r2.json()['digest']), (0, False))
+            self.assertEqual(self.texts(), [])

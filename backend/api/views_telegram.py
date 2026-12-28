@@ -7,6 +7,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
 from . import telegram as tg
+from . import tg_bot
 from .models import TelegramChat, TelegramLink
 from .permissions import IsAdminRole, IsStaffMember, is_admin, is_agent
 
@@ -97,6 +98,7 @@ def setup(request):
                                'allowed_updates': ['message', 'callback_query']})
     if not r.get('ok'):
         return _bad(f"Telegram said: {r.get('description', 'unknown error')}", 502)
+    tg_bot.setup_commands()
     return Response({'detail': 'Connected. The bot can now answer commands and buttons.', 'bot': tg.bot_username()})
 
 
@@ -131,12 +133,17 @@ def _message(m):
     chat_id = chat.get('id')
     sender = m.get('from') or {}
     text = (m.get('text') or '').strip()
-    if not text.startswith('/') or chat_id is None:
+    if not text or chat_id is None:
         return
+    private = chat.get('type') == 'private'
+    if not text.startswith('/'):
+        user = _staff_for(sender.get('id')) if private else None     # plain text: an order number or a search, in private chats only
+        res = tg_bot.free_text(user, text) if user else None
+        return tg.send(chat_id, *res) if res else None
     parts = text.split()
     cmd = parts[0].split('@')[0].lower()
     arg = parts[1] if len(parts) > 1 else ''
-    private = chat.get('type') == 'private'
+    full_arg = text.split(None, 1)[1].strip() if len(parts) > 1 else ''
 
     if cmd == '/start' and arg:
         row = tg.use_code(arg, 'user')
@@ -146,6 +153,9 @@ def _message(m):
         TelegramLink.objects.update_or_create(user=user, defaults={'chat_id': chat_id, 'tg_user_id': sender.get('id') or 0, 'tg_username': sender.get('username', '')})
         return tg.send(chat_id, f'✅ Linked to <b>{user.username}</b>. New order and payment alerts will arrive here.')
     if cmd == '/start':
+        user = _staff_for(sender.get('id'))
+        if user:
+            return tg.send(chat_id, *tg_bot.cmd_menu(user))
         return tg.send(chat_id, 'Hello! This is the PrintHub staff bot. Open PrintHub, go to Profile, and press <b>Link Telegram</b> to connect your account.')
     if cmd == '/link':
         user = _staff_for(sender.get('id'))
@@ -162,8 +172,15 @@ def _message(m):
     if cmd == '/whoami':
         user = _staff_for(sender.get('id'))
         return tg.send(chat_id, f'You are <b>{user.username}</b> on PrintHub.' if user else 'Your Telegram is not linked to PrintHub yet.')
-    if cmd == '/help':
+    user = _staff_for(sender.get('id'))
+    if cmd == '/help' and not user:
         return tg.send(chat_id, '/whoami shows who you are on PrintHub.\n/link CODE links this group (admins only).')
+    if cmd[1:] in tg_bot.COMMANDS:
+        if not user:
+            return tg.send(chat_id, 'Link your PrintHub account first: Profile, then Link Telegram.')
+        res = tg_bot.run(user, cmd[1:], full_arg)
+        if res:
+            return tg.send(chat_id, *res)
 
 
 def _callback(cb):
@@ -222,6 +239,21 @@ def _callback(cb):
                 return answer('That button is not valid.')
         if chat_id and msg.get('message_id'):
             tg.call('editMessageReplyMarkup', {'chat_id': chat_id, 'message_id': msg['message_id'], 'reply_markup': {'inline_keyboard': []}})
+    elif kind in ('m', 'v', 't'):
+        note = tg_bot.callback(user, kind, action, obj, chat_id)
+        if kind == 't' and note and chat_id and msg.get('message_id'):
+            tg.call('editMessageReplyMarkup', {'chat_id': chat_id, 'message_id': msg['message_id'], 'reply_markup': {'inline_keyboard': []}})
     else:
         return answer('That button is not valid.')
     answer(note or 'Done.', alert=False)
+
+
+@api_view(['GET', 'POST'])
+@authentication_classes([])
+@permission_classes([AllowAny])
+@throttle_classes([])
+def tick(request):
+    """Called every few minutes by a free pinger (cron-job.org, UptimeRobot). Keeps the site awake and sends late-order warnings."""
+    if not tg_bot.tick_allowed(request):
+        return Response({'detail': 'Bad worker key.'}, status=401)
+    return Response({'ok': True, **tg_bot.tick()})

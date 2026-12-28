@@ -129,6 +129,7 @@ urlpatterns = [
     path('telegram/chat-remove/', telegram_views.chat_remove),
     path('telegram/setup/', telegram_views.setup),
     path('telegram/webhook/', telegram_views.webhook),
+    path('telegram/tick/', telegram_views.tick),
     path('auth/delete-account/', mobile.delete_account),
     path('staff/client-errors/', errs.listing),
     path('staff/client-errors/<int:err_id>/', errs.action),
