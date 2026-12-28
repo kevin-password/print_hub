@@ -23,7 +23,7 @@ from .permissions import is_admin, is_staff_member
 from .services import (LOYALTY_REWARD_CAP, available_referral_bonus, loyalty_status, build_quote, lookup_discount, normalize_options, public_quote,
                        split_total)
 from .throttles import UploadThrottle
-from .utils import (PAID_STATUSES, billable_pages, as_bool, as_decimal, as_int, can_view_order, clean_text, detect_page_count,
+from .utils import (PAID_STATUSES, as_bool, as_decimal, as_int, can_view_order, clean_text, detect_page_count,
                     paginated, serialize_order, validate_upload_file)
 
 logger = logging.getLogger(__name__)
@@ -113,23 +113,6 @@ def _create_orders(request):
     if opts.delivery_type == 'delivery' and not opts.delivery_zone:
         return Response({'detail': 'Please choose a delivery zone.', 'field': 'delivery_zone'}, status=400)
 
-    # Never price from the browser's page count: count each file here.
-    if opts.order_type == 'passport':
-        if any(not f.name.lower().endswith(('.png', '.jpg', '.jpeg')) for f in files):
-            return Response({'detail': 'Passport orders need a photo (PNG or JPG).'}, status=400)
-    else:
-        counted = []
-        for f in files:
-            pages = billable_pages(f, as_int(d.get('page_count')), len(files))
-            if pages is None:
-                return Response({'detail': f'Could not count the pages in {f.name}. '
-                                           'Remove any password or re-save it as a new PDF.'}, status=400)
-            if opts.order_type == 'scanned':
-                pages = max(pages, opts.copies)   # same rule as normalize_options
-            counted.append(pages)
-        opts.file_pages = counted
-        opts.page_count = sum(counted)
-
     discount_code = clean_text(d.get('discount_code'), 50)
     q = build_quote(opts, discount_code, user=user)
     if discount_code and q['code_error']:
@@ -163,7 +146,7 @@ def _create_orders(request):
                     station=station,
                     file=f,
                     file_name=getattr(f, 'name', f'file_{idx + 1}')[:255],
-                    page_count=q['file_pages'][idx],
+                    page_count=q['pages_per_file'],
                     is_color=opts.is_color,
                     is_double_sided=opts.is_double_sided,
                     binding=opts.binding,
@@ -311,7 +294,7 @@ def order_reorder(request, order_id):
 def order_cancel(request, order_id):
     with transaction.atomic():
         try:
-            order = Order.objects.select_for_update().select_related('client', 'station').get(pk=order_id)
+            order = Order.objects.select_for_update(of=('self',)).select_related('client', 'station').get(pk=order_id)
         except Order.DoesNotExist:
             return Response({'detail': 'Order not found.'}, status=404)
         if order.client_id != request.user.id:

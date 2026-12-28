@@ -354,7 +354,7 @@ def _try_auto_approve(payment):
         if not chk or chk['verdict'] != 'match' or chk['to_ok'] is not True:
             return False
         with transaction.atomic():
-            fresh = Payment.objects.select_for_update().select_related('order', 'user').get(pk=payment.pk)
+            fresh = Payment.objects.select_for_update(of=('self',)).select_related('order', 'user').get(pk=payment.pk)
             if not _approve(fresh, None):
                 return False
         audit(None, 'payment.auto_approve', f'payment #{payment.pk}', f'order #{payment.order_id}, {payment.amount} UGX, SMS matched')
@@ -390,7 +390,7 @@ def admin_payment_action(request, payment_id):
     reason = clean_text(request.data.get('reason'), 500)
     with transaction.atomic():
         try:
-            payment = Payment.objects.select_for_update().select_related('order', 'user').get(pk=payment_id)
+            payment = Payment.objects.select_for_update(of=('self',)).select_related('order', 'user').get(pk=payment_id)
         except Payment.DoesNotExist:
             return _bad('Payment not found.', 404)
 
@@ -433,7 +433,7 @@ def admin_bulk_approve(request):
     for pid in ids:
         try:
             with transaction.atomic():
-                p = Payment.objects.select_for_update().select_related('order', 'user').get(pk=pid, status='pending')
+                p = Payment.objects.select_for_update(of=('self',)).select_related('order', 'user').get(pk=pid, status='pending')
                 if _approve(p, request.user):
                     approved += 1
         except Payment.DoesNotExist:

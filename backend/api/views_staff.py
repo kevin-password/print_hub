@@ -97,7 +97,7 @@ def staff_order_action(request, order_id):
     try:
         with transaction.atomic():
             try:
-                order = Order.objects.select_for_update().select_related('client', 'station').get(pk=order_id)
+                order = Order.objects.select_for_update(of=('self',)).select_related('client', 'station').get(pk=order_id)
             except Order.DoesNotExist:
                 return _bad('Order not found.', 404)
 
@@ -184,7 +184,7 @@ def verify_pickup(request):
     user = request.user
     with transaction.atomic():
         try:
-            order = Order.objects.select_for_update().select_related('client', 'station', 'delivery_zone').get(pk=order_id)
+            order = Order.objects.select_for_update(of=('self',)).select_related('client', 'station', 'delivery_zone').get(pk=order_id)
         except Order.DoesNotExist:
             return _bad('Code does not match this order.', 404)
         if not pickup_matches(order, code):

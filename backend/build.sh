@@ -17,3 +17,4 @@ cd "$ROOT/backend"
 pip install -r requirements.txt
 python manage.py collectstatic --noinput
 python manage.py migrate --noinput
+python manage.py reset_test_data --from-env    # does nothing unless RESET_TEST_DATA is set on Render

@@ -431,7 +431,7 @@ def callback(user, kind, action, obj, chat_id):
         from .models import TopUp
         from .views_more import _credit_topup, _notify
         with transaction.atomic():
-            t = TopUp.objects.select_for_update().select_related('user').filter(pk=obj).first()
+            t = TopUp.objects.select_for_update(of=('self',)).select_related('user').filter(pk=obj).first()
             if not t:
                 return 'Top-up not found.'
             if t.status != 'pending':
@@ -470,8 +470,7 @@ def tick():
     from payments.models import Payment
     from .models import TelegramNote
     cache.set('tg_tick', timezone.now().timestamp(), 3600)
-    from . import momo
-    result = {'late': 0, 'stale': 0, 'digest': False, 'momo': momo.settle_pending()}
+    result = {'late': 0, 'stale': 0, 'digest': False}
     if not tg.configured():
         return result
     TelegramNote.objects.filter(created_at__lt=timezone.now() - timedelta(days=14)).delete()

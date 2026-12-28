@@ -251,7 +251,7 @@ def _callback(cb):
         from payments.models import Payment
         from .views_payments import _approve
         with transaction.atomic():
-            p = Payment.objects.select_for_update().select_related('order', 'user').filter(pk=obj).first()
+            p = Payment.objects.select_for_update(of=('self',)).select_related('order', 'user').filter(pk=obj).first()
             if not p:
                 return answer('Payment not found.')
             if action == 'approve':

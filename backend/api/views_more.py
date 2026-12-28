@@ -118,7 +118,7 @@ def wallet_topup(request):
         if (getattr(settings, 'PAYMENT_AUTO_APPROVE', True) and amount <= getattr(settings, 'PAYMENT_AUTO_APPROVE_MAX', 100000)
                 and chk and chk['verdict'] == 'match' and chk['to_ok'] is True):
             with transaction.atomic():
-                locked = TopUp.objects.select_for_update().select_related('user').get(pk=t.pk)
+                locked = TopUp.objects.select_for_update(of=('self',)).select_related('user').get(pk=t.pk)
                 auto = _credit_topup(locked, None)
             if auto:
                 audit(None, 'wallet.auto_topup', f'topup #{t.pk}', f'{amount} UGX for {request.user.username}')
@@ -177,7 +177,7 @@ def topup_list(request):
 def topup_action(request, topup_id):
     action = request.data.get('action')
     with transaction.atomic():
-        t = TopUp.objects.select_for_update().select_related('user').filter(pk=topup_id).first()
+        t = TopUp.objects.select_for_update(of=('self',)).select_related('user').filter(pk=topup_id).first()
         if not t:
             return _bad('Top-up not found.', 404)
         if t.status != 'pending':
@@ -256,7 +256,7 @@ def issue_action(request, issue_id):
     response = clean_text(request.data.get('response'), 300)
     credit = as_decimal(request.data.get('credit'), Decimal('0')) or Decimal('0')
     with transaction.atomic():
-        i = OrderIssue.objects.select_for_update().select_related('order', 'user').filter(pk=issue_id).first()
+        i = OrderIssue.objects.select_for_update(of=('self',)).select_related('order', 'user').filter(pk=issue_id).first()
         if not i:
             return _bad('Report not found.', 404)
         if i.status != 'open':
@@ -330,7 +330,7 @@ def invoice_list(request):
 def invoice_action(request, invoice_id):
     action = request.data.get('action')
     with transaction.atomic():
-        v = Invoice.objects.select_for_update().select_related('order', 'requested_by').filter(pk=invoice_id).first()
+        v = Invoice.objects.select_for_update(of=('self',)).select_related('order', 'requested_by').filter(pk=invoice_id).first()
         if not v:
             return _bad('Invoice not found.', 404)
         o = v.order
